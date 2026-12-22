@@ -5,96 +5,283 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PhoneSwitch</title>
 <style>
-:root { --base: #f6f7f8; --raised: #fff; --text: #16191d; --muted: #59626d; --line: #d9dde2; --accent: #0b5cad; --bad: #b3261e; color-scheme: light dark; }
-@media (prefers-color-scheme: dark) { :root { --base: #14171a; --raised: #1d2125; --text: #eceff2; --muted: #a3adb8; --line: #343a41; --accent: #7ab8f5; --bad: #ff9a91; } }
+:root { --base: #f6f7f8; --raised: #fff; --text: #16191d; --muted: #59626d; --line: #d9dde2; --field: #8a939e; --accent: #0b5cad; --on: #fff; --bad: #b3261e; --good: #1b6e3a; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --base: #14171a; --raised: #1d2125; --text: #eceff2; --muted: #a3adb8; --line: #343a41; --field: #75808b; --accent: #7ab8f5; --on: #10202f; --bad: #ff9a91; --good: #7fd19b; } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; padding: 24px 16px 48px; background: var(--base); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
-main { max-width: 640px; margin: 0 auto; }
+main { max-width: 720px; margin: 0 auto; }
+main.login { max-width: 360px; padding-top: 48px; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 16px; }
 h1 { font-size: 24px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
 h2 { font-size: 16px; margin: 32px 0 8px; }
-#state { margin: 4px 0 0; color: var(--muted); min-height: 24px; }
-#state.bad { color: var(--bad); font-weight: 600; }
-dl, ul { margin: 0; padding: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; }
-dl { margin-top: 24px; }
-dl div, li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
-dl div:first-child, li:first-child { border-top: 0; }
-dt, .mac { color: var(--muted); }
-dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-li { list-style: none; }
-li > span { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.mac { display: block; font-size: 14px; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
-button { font: inherit; font-weight: 600; min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--accent); cursor: pointer; }
+section > h2:first-child { margin-top: 24px; }
+p { margin: 0; }
+.state { color: var(--muted); min-height: 24px; }
+.bad { color: var(--bad); }
+.good { color: var(--good); }
+nav { display: flex; flex-wrap: wrap; margin-top: 24px; border-bottom: 1px solid var(--line); }
+nav a { padding: 8px 10px; min-height: 44px; display: flex; align-items: center; color: var(--muted); text-decoration: none; border-bottom: 3px solid transparent; white-space: nowrap; }
+nav a[aria-current] { color: var(--text); font-weight: 600; border-color: var(--accent); }
+.box { margin: 0; padding: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; list-style: none; }
+.box > * { padding: 12px 16px; border-top: 1px solid var(--line); }
+.box > :first-child { border-top: 0; }
+.row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 16px; }
+dt, .sub { color: var(--muted); }
+dd { margin: 0; }
+dd, .who { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sub { display: block; font-size: 14px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+section > .actions, form > .actions { margin-top: 16px; }
+button, input, select { font: inherit; min-height: 44px; border-radius: 8px; }
+button { font-weight: 600; padding: 8px 16px; border: 1px solid var(--field); background: var(--raised); color: var(--accent); cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on); }
 button.stop { color: var(--bad); }
-button:hover { border-color: currentColor; }
-button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-button:disabled { color: var(--muted); cursor: default; border-color: var(--line); }
-.note { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+button:hover:enabled { border-color: currentColor; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+label { display: block; font-weight: 600; margin-top: 16px; }
+label.check { display: flex; gap: 12px; align-items: center; min-height: 44px; }
+label.check input { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
+input:not([type=checkbox]), select { width: 100%; padding: 8px 12px; border: 1px solid var(--field); background: var(--raised); color: var(--text); }
+input[aria-invalid=true] { border-color: var(--bad); }
+.hint { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.pair { display: flex; gap: 8px; } .pair input { min-width: 0; }
+.actions select { width: auto; }
+#qr { display: block; width: 224px; max-width: 100%; background: #fff; border-radius: 8px; margin-top: 16px; }
 </style>
 </head>
 <body>
-<main>
-<h1 id="name">PhoneSwitch</h1>
-<p id="state" role="status">Загружаю состояние…</p>
-<dl>
-<div><dt>Интернет</dt><dd id="internet">…</dd></div>
-<div><dt>Источник Wi-Fi</dt><dd id="uplink">…</dd></div>
-<div><dt>Адрес свитча</dt><dd id="address">…</dd></div>
-<div><dt>Заряд телефона</dt><dd id="battery">…</dd></div>
-</dl>
-<h2 id="count">Хосты</h2>
-<ul id="hosts"><li>…</li></ul>
-<div class="actions">
-<button id="restart" disabled>Перезапустить точку</button>
-<button id="stop" class="stop" disabled>Выключить точку</button>
-</div>
-<p class="note">После выключения панель тоже пропадёт. Включить точку снова можно с Mac, к которому телефон подключён кабелем.</p>
+<main id="login" class="login" hidden>
+<h1>Вход в PhoneSwitch</h1>
+<form id="loginForm">
+<label for="user">Имя пользователя</label><input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="pass">Пароль</label><input id="pass" name="password" type="password" autocomplete="current-password" required>
+<div class="actions"><button class="main">Войти</button></div>
+<p id="loginError" class="state bad" role="alert"></p>
+</form>
 </main>
+
+<main id="app" hidden>
+<header><div><h1 id="name">PhoneSwitch</h1><p id="state" class="state" role="status">Загружаю состояние…</p></div><button id="logout">Выйти</button></header>
+<nav aria-label="Разделы"><a href="#/home">Обзор</a><a href="#/hosts">Хосты</a><a href="#/hotspot">Точка</a><a href="#/uplink">Интернет</a><a href="#/log">Журнал</a><a href="#/panel">Панель</a></nav>
+
+<section id="home">
+<h2>Состояние</h2>
+<dl class="box" id="facts"></dl>
+<h2>Подключить устройство</h2>
+<p>Наведите камеру телефона на код, чтобы войти в сеть без пароля.</p>
+<svg id="qr" role="img" aria-label="QR-код для подключения к Wi-Fi"></svg>
+<h2>Управление</h2>
+<div class="actions"><button id="restart">Перезапустить точку</button><button id="screenOff">Погасить экран телефона</button></div>
+<div class="actions"><button id="stop" class="stop">Выключить точку</button>
+<select id="minutes" aria-label="На какое время выключить"><option value="10">на 10 минут</option><option value="60">на 1 час</option><option value="480">на 8 часов</option><option value="0">до ручного включения</option></select></div>
+<p class="hint">Панель пропадёт вместе с точкой. Раньше срока точку можно включить в приложении на телефоне или с Mac по кабелю.</p>
+</section>
+
+<section id="hosts" hidden>
+<h2 id="count">Хосты</h2>
+<ul class="box" id="hostList"></ul>
+<p class="hint">Блокировка действует по MAC-адресу. Mac и iPhone могут его менять, если включён частный адрес Wi-Fi. Блокировка перезапускает точку.</p>
+</section>
+
+<section id="hotspot" hidden>
+<form id="settings" novalidate>
+<h2>Сеть Wi-Fi</h2>
+<label for="ssid">Имя сети</label><input id="ssid" name="ssid" autocomplete="off" spellcheck="false">
+<label for="password">Пароль Wi-Fi</label><div class="pair"><input id="password" name="password" type="password" autocomplete="off" spellcheck="false"><button type="button" data-show="password">Показать</button></div>
+<label for="security">Защита</label><select id="security" name="security"><option value="wpa2">WPA2, подходит всем</option><option value="mixed">WPA2 и WPA3</option></select>
+<label class="check"><input type="checkbox" name="hidden">Скрыть имя сети</label>
+<h2>Радио и доступ</h2>
+<label for="band">Диапазон</label><select id="band" name="band"><option value="auto">Автоматически</option><option value="2">2,4 ГГц, дальше и совместимее</option><option value="5">5 ГГц, быстрее</option></select>
+<p class="hint">Android может выбрать другой диапазон. Настоящая частота показана в обзоре.</p>
+<label for="max_clients">Сколько устройств пускать</label><select id="max_clients" name="max_clients"></select>
+<label class="check"><input type="checkbox" name="isolation">Не давать хостам видеть друг друга</label>
+<label for="idle_minutes">Выключать без хостов через, минут</label><input id="idle_minutes" name="idle_minutes" inputmode="numeric">
+<p class="hint">0: не выключать.</p>
+<h2>Адреса</h2>
+<label for="router">Адрес свитча</label><input id="router" name="router" autocomplete="off" spellcheck="false">
+<p class="hint">auto: DHCP работает для всех, подсеть выбирает Android. Со своим адресом, например 192.168.50.1, DHCP выдаст адрес только одному хосту, остальным его нужно прописать вручную.</p>
+<div class="actions"><button class="main">Сохранить и перезапустить точку</button></div>
+<p id="settingsError" class="state" role="alert"></p>
+</form>
+</section>
+
+<section id="uplink" hidden>
+<h2>Откуда свитч берёт интернет</h2>
+<dl class="box" id="uplinkFacts"></dl>
+<h2>Сети рядом</h2>
+<ul class="box" id="networks"><li>Нажмите «Найти сети».</li></ul>
+<div class="actions"><button id="scan">Найти сети</button></div>
+<p id="uplinkState" class="state" role="status"></p>
+</section>
+
+<section id="log" hidden><h2>Последние события</h2><ul class="box" id="events"></ul></section>
+
+<section id="panel" hidden>
+<form id="panelPassword" novalidate>
+<h2>Пароль панели</h2>
+<input type="hidden" autocomplete="username" value="admin">
+<label for="current">Текущий пароль</label><input id="current" name="current" type="password" autocomplete="current-password">
+<label for="new">Новый пароль</label><input id="new" name="password" type="password" autocomplete="new-password">
+<p class="hint">От 8 символов. На других устройствах понадобится войти заново.</p>
+<div class="actions"><button class="main">Сменить пароль</button></div>
+<p id="panelError" class="state" role="alert"></p>
+</form>
+</section>
+</main>
+
 <script>
 const $ = id => document.getElementById(id);
-let pausedUntil = 0, stopped = false;
-function state(text, bad) { $('state').textContent = text; $('state').className = bad ? 'bad' : ''; }
-function buttons(on) { $('restart').disabled = $('stop').disabled = !on; }
+let quietUntil = 0, off = false, last = null, settings = null, loggedIn = false;
+class ApiError extends Error { constructor(status, data) { super(data.error || 'Ошибка ' + status); this.status = status; this.field = data.field; } }
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { signal: AbortSignal.timeout(12000) }
+    : { method: 'POST', headers: { 'X-Phone-Switch': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(12000) });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); }
+  if (!r.ok) throw new ApiError(r.status, data);
+  return data;
+}
+const problem = e => e instanceof ApiError ? e.message : 'Нет связи со свитчем. Проверьте, что вы в его сети Wi-Fi.';
+function el(tag, props = {}, ...children) { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; }
+function say(id, text, kind = '') { $(id).textContent = text; $(id).className = 'state ' + kind; }
+function showLogin() { loggedIn = false; $('app').hidden = true; $('login').hidden = false; $('user').focus(); }
+async function enter() { loggedIn = true; $('login').hidden = true; $('app').hidden = false; await refresh(); loadSettings(); }
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector('button'); button.disabled = true; say('loginError', '', 'bad');
+  try { await api('/login', { user: $('user').value, password: $('pass').value }); $('pass').value = ''; await enter(); }
+  catch (x) { say('loginError', problem(x), 'bad'); }
+  button.disabled = false;
+};
+$('logout').onclick = async () => { try { await api('/logout', {}); } catch {} showLogin(); };
+
+function tab() {
+  const now = ['home', 'hosts', 'hotspot', 'uplink', 'log', 'panel'].includes(location.hash.slice(2)) ? location.hash.slice(2) : 'home';
+  for (const s of $('app').querySelectorAll('section')) s.hidden = s.id !== now;
+  for (const a of $('app').querySelectorAll('nav a')) a.hash === '#/' + now ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+}
+addEventListener('hashchange', () => { tab(); scrollTo(0, 0); });
+
+const ghz = mhz => mhz ? (mhz > 4000 ? '5 ГГц' : '2,4 ГГц') + ', ' + mhz + ' МГц' : 'Неизвестно';
+const size = b => b < 1e6 ? Math.round(b / 1e3) + ' КБ' : b < 1e9 ? (b / 1e6).toFixed(1) + ' МБ' : (b / 1e9).toFixed(2) + ' ГБ';
+const speed = b => (b * 8 / 1e6).toFixed(1) + ' Мбит/с';
+function age(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + ' д ' : '') + (d || h ? h + ' ч ' : '') + m + ' мин'; }
+function facts(id, rows) { $(id).replaceChildren(...rows.map(([k, v]) => el('div', { className: 'row' }, el('dt', { textContent: k }), el('dd', { textContent: v })))); }
+
 function show(s) {
-  $('name').textContent = s.name;
-  $('internet').textContent = s.internet ? 'Работает' : 'Нет';
-  $('uplink').textContent = s.uplink ?? 'Не подключён';
-  $('address').textContent = s.address;
-  $('battery').textContent = s.battery === null ? 'Неизвестно' : s.battery + '%';
-  $('count').textContent = 'Хосты: ' + s.hosts.length;
-  $('hosts').replaceChildren(...(s.hosts.length ? s.hosts : [null]).map(h => {
-    const li = document.createElement('li');
-    if (!h) { li.textContent = 'Пока никто не подключён'; return li; }
-    const who = document.createElement('span'), mac = document.createElement('span'), ip = document.createElement('span');
-    who.textContent = h.name || 'Без имени'; mac.className = 'mac'; mac.textContent = h.mac; who.append(mac);
-    ip.textContent = h.ip || 'Адрес задан вручную';
-    li.append(who, ip);
-    return li;
-  }));
+  const before = last; last = { ...s, at: Date.now() };
+  const seconds = before ? (last.at - before.at) / 1000 : 0;
+  const rate = k => before && s[k] >= before[k] && seconds > 0 ? speed((s[k] - before[k]) / seconds) : '…';
+  $('name').textContent = document.title = s.name;
+  facts('facts', [['Интернет', s.internet ? 'Работает' : 'Нет'], ['Источник Wi-Fi', s.uplink || 'Не подключён'], ['Адрес свитча', s.address],
+    ['Частота точки', ghz(s.hotspotMhz)], ['Скорость к хостам', rate('toHosts')], ['Скорость от хостов', rate('fromHosts')],
+    ['Передано хостам и от них', size(s.toHosts) + ' и ' + size(s.fromHosts)],
+    ['Телефон', (s.battery < 0 ? '' : 'заряд ' + s.battery + '%, ') + s.temperature + ' °C, работает ' + age(s.uptime)]]);
+  facts('uplinkFacts', [['Сеть', s.uplink || 'Не подключён'], ['Интернет', s.internet ? 'Работает' : 'Нет'], ['Частота', ghz(s.uplinkMhz)]]);
+  $('count').textContent = 'Хосты: ' + s.hosts.filter(h => !h.blocked).length;
+  if (!$('hostList').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') hosts(s.hosts);
+  $('events').replaceChildren(...(s.log.length ? s.log.map(e => el('li', { className: 'row' }, el('span', { className: 'who', textContent: e.text }),
+    el('span', { className: 'sub', textContent: new Date(e.time).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) }))) : [el('li', { textContent: 'Событий пока нет' })]));
 }
-async function refresh() {
-  if (!stopped && Date.now() > pausedUntil) {
-    try {
-      const r = await fetch('/status', { signal: AbortSignal.timeout(10000) });
-      if (!r.ok) throw 0;
-      show(await r.json());
-      if (Date.now() > pausedUntil && !stopped) { state('Точка работает'); buttons(true); }
-    } catch { if (Date.now() > pausedUntil && !stopped) { state('Нет связи со свитчем. Проверьте, что вы в его сети Wi-Fi.', true); buttons(false); } }
-  }
-  setTimeout(refresh, 5000);
+
+const pings = {};
+function hosts(list) {
+  $('hostList').replaceChildren(...(list.length ? list.map(h => {
+    const shown = h.label || h.name || 'Без имени';
+    const sub = [h.label && h.name, h.ip || (h.blocked ? '' : 'адрес задан вручную'), h.mac, h.blocked && 'заблокирован', pings[h.mac]].filter(Boolean).join(' · ');
+    const rename = el('button', { textContent: 'Переименовать' }), block = el('button', { textContent: h.blocked ? 'Разблокировать' : 'Заблокировать', className: h.blocked ? '' : 'stop' });
+    const buttons = el('div', { className: 'actions' }, rename, block);
+    if (h.ip) {
+      const ping = el('button', { textContent: 'Проверить связь' });
+      ping.onclick = async () => { ping.disabled = true; try { const r = await api('/ping', { ip: h.ip }); pings[h.mac] = r.ms === null ? 'не отвечает на ping' : 'ping ' + r.ms + ' мс'; } catch (x) { pings[h.mac] = problem(x); } hosts(last.hosts); };
+      buttons.prepend(ping);
+    }
+    rename.onclick = async () => { const name = prompt('Имя для этого хоста. Пустое вернёт исходное.', h.label || h.name); if (name === null) return;
+      try { await api('/host', { mac: h.mac, name }); h.label = name.trim(); hosts(last.hosts); } catch (x) { alert(problem(x)); } };
+    block.onclick = () => { if (confirm((h.blocked ? 'Разблокировать ' : 'Заблокировать ') + shown + '? Точка перезапустится, все хосты потеряют связь примерно на 15 секунд.')) command('/host', { mac: h.mac, blocked: !h.blocked }); };
+    return el('li', { className: 'row' }, el('div', { className: 'who', textContent: shown }, el('span', { className: 'sub', textContent: sub })), buttons);
+  }) : [el('li', { textContent: 'Пока никто не подключён' })]));
 }
-async function act(path, question, done, pause) {
-  if (!confirm(question)) return;
-  buttons(false);
+
+async function loadSettings() {
   try {
-    const r = await fetch(path, { method: 'POST', headers: { 'X-Phone-Switch': '1' } });
-    if (!r.ok) throw 0;
-    pausedUntil = Date.now() + pause; stopped = path === '/stop'; state(done);
-  } catch { state('Команда не выполнена. Попробуйте ещё раз.', true); buttons(true); }
+    settings = await api('/settings');
+    for (const [k, v] of Object.entries(settings)) { const f = $('settings').elements[k]; if (f.type === 'checkbox') f.checked = v === '1'; else f.value = v; }
+    const { rows } = await api('/qr'), n = rows.length + 8;
+    $('qr').setAttribute('viewBox', `0 0 ${n} ${n}`);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', rows.map((r, y) => [...r].map((c, x) => c === '1' ? `M${x + 4} ${y + 4}h1v1h-1z` : '').join('')).join(''));
+    path.setAttribute('fill', '#000'); path.setAttribute('shape-rendering', 'crispEdges');
+    $('qr').replaceChildren(path);
+  } catch {}
 }
-$('restart').onclick = () => act('/restart', 'Перезапустить точку? Все хосты потеряют связь примерно на 15 секунд.', 'Перезапускаю точку. Если Wi-Fi не вернётся сам, подключитесь к нему снова.', 15000);
-$('stop').onclick = () => act('/stop', 'Выключить точку? Включить её снова можно только с Mac по кабелю.', 'Точка выключена.', 0);
-refresh();
+$('max_clients').append(...Array.from({ length: 17 }, (_, i) => el('option', { value: i, textContent: i ? i : 'Сколько позволит телефон, до 16' })));
+
+$('settings').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target.elements, body = {};
+  for (const k in settings) body[k] = f[k].type === 'checkbox' ? (f[k].checked ? '1' : '0') : f[k].value.trim();
+  for (const i of e.target.querySelectorAll('[aria-invalid]')) i.removeAttribute('aria-invalid');
+  if (Object.keys(settings).every(k => body[k] === settings[k])) { say('settingsError', 'Изменений нет.'); return; }
+  if (!confirm('Сохранить и перезапустить точку? Все хосты потеряют связь примерно на 15 секунд. Если изменилось имя или пароль, к сети придётся подключиться заново.')) return;
+  try { await api('/settings', body); pause(25000, 'Применяю настройки. Подключитесь к «' + body.ssid + '», если Wi-Fi не вернётся сам.'); say('settingsError', 'Если точка не запустится с новыми настройками, она вернёт прежние. Результат будет в журнале.'); }
+  catch (x) { say('settingsError', problem(x), 'bad'); if (x.field && f[x.field]) { f[x.field].setAttribute('aria-invalid', 'true'); f[x.field].focus(); } }
+};
+document.querySelector('[data-show]').onclick = e => { const i = $('password'), show = i.type === 'password'; i.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Скрыть' : 'Показать'; };
+
+$('panelPassword').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('/panel-password', { current: $('current').value, password: $('new').value }); e.target.reset(); say('panelError', 'Пароль изменён.', 'good'); }
+  catch (x) { say('panelError', problem(x), 'bad'); }
+};
+
+const locks = { wpa2: 'WPA2', wpa3: 'WPA3', open: 'без пароля', owe: 'без пароля', eap: 'корпоративная', wep: 'WEP' };
+$('scan').onclick = async () => {
+  $('scan').disabled = true; say('uplinkState', 'Ищу сети, это займёт несколько секунд…');
+  try {
+    const { networks } = await api('/networks');
+    $('networks').replaceChildren(...(networks.length ? networks.map(n => {
+      const b = el('button', { textContent: 'Подключить', disabled: n.current || n.security === 'eap' || n.security === 'wep' });
+      b.onclick = () => join(n);
+      const sub = [n.current && 'сейчас подключена', n.saved && 'сохранена', locks[n.security], ghz(n.mhz).split(',').slice(0, -1).join(','), 'сигнал ' + (n.rssi > -60 ? 'сильный' : n.rssi > -75 ? 'средний' : 'слабый')].filter(Boolean).join(' · ');
+      return el('li', { className: 'row' }, el('div', { className: 'who', textContent: n.ssid }, el('span', { className: 'sub', textContent: sub })), b);
+    }) : [el('li', { textContent: 'Сетей не найдено' })]));
+    say('uplinkState', '');
+  } catch (x) { say('uplinkState', problem(x), 'bad'); }
+  $('scan').disabled = false;
+};
+async function join(n) {
+  let password = '';
+  if (!n.saved && (n.security === 'wpa2' || n.security === 'wpa3')) { password = prompt('Пароль сети «' + n.ssid + '»'); if (!password) return; }
+  else if (!confirm('Переключить свитч на «' + n.ssid + '»? Интернет у хостов ненадолго пропадёт.')) return;
+  try { await api('/uplink', { ssid: n.ssid, security: n.security, password }); say('uplinkState', 'Подключаю. Результат появится выше и в журнале через 15–30 секунд.'); }
+  catch (x) { say('uplinkState', problem(x), 'bad'); }
+}
+
+function pause(ms, text) { quietUntil = Date.now() + ms; last = null; busy(true); say('state', text); }
+function busy(on) { for (const id of ['restart', 'stop', 'screenOff']) $(id).disabled = on; }
+async function command(path, body, ms = 20000, text = 'Перезапускаю точку. Если Wi-Fi не вернётся сам, подключитесь к нему снова.') {
+  try { await api(path, body); pause(ms, text); } catch (x) { say('state', problem(x), 'bad'); }
+}
+$('restart').onclick = () => { if (confirm('Перезапустить точку? Все хосты потеряют связь примерно на 15 секунд.')) command('/restart', {}); };
+$('screenOff').onclick = async () => { try { await api('/screen-off', {}); } catch (x) { say('state', problem(x), 'bad'); } };
+$('stop').onclick = () => {
+  const minutes = +$('minutes').value, how = $('minutes').selectedOptions[0].textContent;
+  if (confirm('Выключить точку ' + how + '? Все хосты потеряют связь.')) command('/stop', { minutes }, minutes ? minutes * 60000 + 20000 : 1e12, 'Точка выключена ' + how + '.');
+};
+
+async function refresh() {
+  if (!loggedIn || Date.now() < quietUntil) return;
+  try { const s = await api('/status'), fresh = $('restart').disabled; show(s); say('state', s.busy ? 'Точка перезапускается' : 'Точка работает'); busy(s.busy); if (fresh && !s.busy) loadSettings(); }
+  catch (x) { if (loggedIn && Date.now() >= quietUntil) { last = null; say('state', problem(x), 'bad'); busy(true); } }
+}
+tab();
+(async () => { try { await api('/status'); await enter(); } catch (x) { if (!(x instanceof ApiError)) { $('app').hidden = false; loggedIn = true; say('state', problem(x), 'bad'); } }
+  for (;;) { await new Promise(r => setTimeout(r, 5000)); await refresh(); } })();
 </script>
 </body>
 </html>

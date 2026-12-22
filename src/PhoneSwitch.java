@@ -2,7 +2,6 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.net.LinkAddress;
 import android.net.TetheringManager;
-import android.net.wifi.SoftApConfiguration;
 import android.os.IBinder;
 import android.os.Looper;
 import java.io.BufferedReader;
@@ -31,8 +30,8 @@ public final class PhoneSwitch {
             if (args.length > 1 && args[0].equals("bridge")) {
                 code = args.length > 3 ? Bridge.run(args[1], args[2], Integer.parseInt(args[3]))
                         : Bridge.run(args[1], null, 0);
-            } else if (args.length > 2 && args[0].equals("panel")) {
-                code = Panel.run(manager(TetheringManager.class, shellContext(), "tethering"), args[1], args[2]);
+            } else if (args.length > 1 && args[0].equals("panel")) {
+                code = Panel.run(manager(TetheringManager.class, shellContext(), "tethering"), new java.io.File(args[1]));
             } else {
                 code = run(args.length == 0 ? "status" : args[0]);
             }
@@ -50,16 +49,22 @@ public final class PhoneSwitch {
         TetheringManager tm = manager(TetheringManager.class, shell, "tethering");
         switch (command) {
             case "start":
-                BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
-                String[] settings = new String[5];
-                for (int i = 0; i < settings.length; i++) settings[i] = in.readLine();
-                return start(tm, settings) ? 0 : 1;
+                return start(tm, Settings.read(System.in), "1".equals(System.getenv("UPLINK_5GHZ"))) ? 0 : 1;
+            case "awake": { // self-check of the lock used by a pause
+                AutoCloseable lock = keepAwake();
+                if (lock == null) return 1;
+                lock.close();
+                return 0;
+            }
             case "stop":
                 stop(tm);
                 System.out.println("stop=requested");
                 return 0;
             case "status": return status(tm);
-            case "connect": return connect(shell);
+            case "connect":
+                connect(Integer.parseInt(new BufferedReader(new InputStreamReader(System.in)).readLine().trim()));
+                System.out.println("connect=requested");
+                return 0;
             default: throw new IllegalArgumentException("unknown command " + command);
         }
     }
@@ -73,6 +78,10 @@ public final class PhoneSwitch {
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object thread = at.getMethod("systemMain").invoke(null);
         Context system = (Context) at.getMethod("getSystemContext").invoke(thread);
+        return shell(system);
+    }
+
+    private static Context shell(Context system) {
         return new ContextWrapper(system) {
             @Override public String getPackageName() { return SHELL; }
             @Override public String getOpPackageName() { return SHELL; }
@@ -88,9 +97,8 @@ public final class PhoneSwitch {
         return type.getConstructor(Context.class, Supplier.class).newInstance(shell, connector);
     }
 
-    /** stdin: id of a network already saved on the phone. The password never leaves the phone. */
-    private static int connect(Context shell) throws Exception {
-        int id = Integer.parseInt(new BufferedReader(new InputStreamReader(System.in)).readLine().trim());
+    /** Joins a network already saved on the phone. The password never leaves the phone. */
+    static void connect(int id) throws Exception {
         // WifiManager has no simple constructor, so call its binder interface directly.
         Class<?> iface = Class.forName("android.net.wifi.IWifiManager");
         IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
@@ -107,35 +115,19 @@ public final class PhoneSwitch {
                 else if (t[i] == android.os.Bundle.class) a[i] = new android.os.Bundle();
             }
             m.invoke(wifi, a);
-            System.out.println("connect=requested");
-            return 0;
+            return;
         }
         throw new NoSuchMethodException("IWifiManager.connect");
     }
 
-    /** Settings, one per stdin line: ssid, passphrase, band (2|5), max clients (0 = driver limit), router IP or "auto". Keeps the password out of argv. */
-    static boolean start(TetheringManager tm, String[] settings) throws Exception {
-        String ssid = settings[0], pass = settings[1];
-        int band = "2".equals(settings[2]) ? 1 : 2; // SoftApConfiguration.BAND_2GHZ / BAND_5GHZ
-        int max = Integer.parseInt(settings[3].trim());
-        String router = settings[4];
-
-        SoftApConfiguration.Builder b = new SoftApConfiguration.Builder();
-        set(b, "setSsid", String.class, ssid);
-        b.getClass().getMethod("setPassphrase", String.class, int.class)
-                .invoke(b, pass, SoftApConfiguration.SECURITY_TYPE_WPA2_PSK);
-        set(b, "setBand", int.class, band);
-        set(b, "setAutoShutdownEnabled", boolean.class, false); // stay up with no clients
-        if (max > 0) set(b, "setMaxNumberOfClients", int.class, max);
-
+    static boolean start(TetheringManager tm, Settings settings, boolean uplinkOn5Ghz) throws Exception {
         TetheringManager.TetheringRequest.Builder r =
                 new TetheringManager.TetheringRequest.Builder(TetheringManager.TETHERING_WIFI)
-                        .setSoftApConfiguration(b.build());
-        if (router != null && !router.equals("auto")) {
+                        .setSoftApConfiguration(settings.hotspot(uplinkOn5Ghz));
+        LinkAddress[] subnet = settings.subnet();
+        if (subnet != null) {
             // Android then serves DHCP to this single client address; other clients need a static IP.
-            String client = router.substring(0, router.lastIndexOf('.')) + ".2";
-            r.getClass().getMethod("setStaticIpv4Addresses", LinkAddress.class, LinkAddress.class)
-                    .invoke(r, address(router), address(client));
+            r.getClass().getMethod("setStaticIpv4Addresses", LinkAddress.class, LinkAddress.class).invoke(r, subnet[0], subnet[1]);
         }
         TetheringManager.TetheringRequest request = r.build();
         CountDownLatch done = new CountDownLatch(1);
@@ -149,16 +141,27 @@ public final class PhoneSwitch {
         return result[0] == 0;
     }
 
+    /** Without this the phone may sleep through a pause, because no hotspot keeps it awake. */
+    static AutoCloseable keepAwake() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Context shell = shell((Context) at.getMethod("getSystemContext").invoke(at.getMethod("currentActivityThread").invoke(null)));
+            android.os.PowerManager power = shell.getSystemService(android.os.PowerManager.class);
+            java.lang.reflect.Field owner = android.os.PowerManager.class.getDeclaredField("mContext");
+            owner.setAccessible(true);
+            owner.set(power, shell); // the lock must name a package of the shell user
+            android.os.PowerManager.WakeLock lock = power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "phone-switch:pause");
+            lock.acquire();
+            System.out.println("awake=ok");
+            return lock::release;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("awake: " + (e.getCause() != null ? e.getCause() : e));
+            return null;
+        }
+    }
+
     static void stop(TetheringManager tm) throws Exception {
         TetheringManager.class.getMethod("stopTethering", int.class).invoke(tm, TetheringManager.TETHERING_WIFI);
-    }
-
-    private static LinkAddress address(String ip) throws Exception {
-        return LinkAddress.class.getConstructor(String.class).newInstance(ip + "/24");
-    }
-
-    private static void set(Object target, String name, Class<?> type, Object value) throws Exception {
-        target.getClass().getMethod(name, type).invoke(target, value);
     }
 
     private static int status(TetheringManager tm) throws Exception {

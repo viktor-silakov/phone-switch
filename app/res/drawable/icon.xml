@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background><color android:color="#0B5CAD" /></background>
+    <foreground>
+        <vector android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:strokeColor="#FFF" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M36,46 A26,26 0 0 1 72,46 M43,54 A16,16 0 0 1 65,54" />
+            <path android:fillColor="#FFF" android:pathData="M54,59 a4,4 0 1 0 0.01,0 z M34,70 h40 v7 h-40 z" />
+        </vector>
+    </foreground>
+</adaptive-icon>

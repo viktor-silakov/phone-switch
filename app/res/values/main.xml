@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/base</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+    <color name="base">#F6F7F8</color><color name="raised">#FFFFFF</color><color name="text">#16191D</color><color name="muted">#59626D</color>
+    <color name="line">#D9DDE2</color><color name="accent">#0B5CAD</color><color name="on">#FFFFFF</color><color name="bad">#B3261E</color><color name="good">#1B6E3A</color>
+</resources>

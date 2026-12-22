@@ -7,6 +7,7 @@ ADB="${ADB:-$SDK/platform-tools/adb}"
 CONF="${PHONE_SWITCH_CONFIG:-$HOME/.config/phone-switch/config}"
 JAR="$ROOT/build/phone-switch.jar"
 REMOTE=/data/local/tmp/phone-switch.jar
+REMOTE_DIR=/data/local/tmp/phone-switch # private to the shell user
 
 die() { echo "Ошибка: $*" >&2; exit 1; }
 sh_() { "$ADB" -d shell "$@"; }
@@ -32,13 +33,36 @@ prepare() {
 
 agent() { sh_ "CLASSPATH=$REMOTE app_process / PhoneSwitch $1"; }
 
+# Settings are "key=value" lines. The phone keeps a copy, because the panel changes it there.
+key() { sed -n "s/^$1=//p" "$CONF" | tail -1; }
+
+put() {
+  local next="$CONF.new"
+  (umask 077; { grep -v "^$1=" "$CONF" || true; printf '%s=%s\n' "$1" "$2"; } > "$next")
+  mv "$next" "$CONF"
+}
+
 load() {
+  mkdir -p "${CONF%/*}"
   if [ ! -f "$CONF" ]; then
-    mkdir -p "$(dirname "$CONF")"
-    (umask 077; printf 'PhoneSwitch\n%s\nauto\n0\nauto\n' "$(openssl rand -hex 8)" > "$CONF")
+    (umask 077; printf 'ssid=PhoneSwitch\npassword=%s\nband=auto\n' "$(openssl rand -hex 8)" > "$CONF")
+  elif ! grep -q '^ssid=' "$CONF"; then # the first format: five bare lines and a separate panel password
+    local ssid pass band max router old="${CONF%/*}/panel"
+    { read -r ssid; read -r pass; read -r band; read -r max; read -r router || true; } < "$CONF"
+    (umask 077; printf 'ssid=%s\npassword=%s\nband=%s\nmax_clients=%s\nrouter=%s\n' "$ssid" "$pass" "$band" "$max" "${router:-auto}" > "$CONF.new")
+    mv "$CONF.new" "$CONF"
+    if [ -f "$old" ]; then put panel 1; put panel_password "$(cat "$old")"; rm -f "$old"; fi
   fi
-  { read -r SSID; read -r PASS; read -r BAND; read -r MAX; read -r ROUTER || true; } < "$CONF"
-  ROUTER="${ROUTER:-auto}" # configs made before the subnet command have no such line
+}
+
+# Take the phone's copy when it is newer, for example after a change in the panel.
+pull() {
+  local remote
+  load
+  remote="$(sh_ "stat -c %Y $REMOTE_DIR/settings 2>/dev/null" | tr -d '\r' || true)"
+  [[ "$remote" =~ ^[0-9]+$ ]] && [ "$remote" -gt "$(stat -f %m "$CONF")" ] || return 0
+  (umask 077; sh_ cat "$REMOTE_DIR/settings" | tr -d '\r' > "$CONF.new")
+  if grep -q '^ssid=.' "$CONF.new" && grep -q '^password=.' "$CONF.new"; then mv "$CONF.new" "$CONF"; else rm -f "$CONF.new"; fi
 }
 
 # The panel runs on the phone by itself, so it survives unplugging the cable but not a phone reboot.
@@ -50,32 +74,71 @@ panel_stop() {
 }
 
 panel_start() {
-  local file="$1" band="$BAND" i remote=/data/local/tmp/phone-switch-panel
-  [ "$band" != auto ] || band=5
+  local i log="$REMOTE_DIR/panel.log"
   panel_stop
-  "$ADB" -d push "$ROOT/src/panel.html" "$remote.html" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
-  # The settings go through stdin into a private file, which the panel deletes after reading.
-  printf '%s\n' "$(cat "$file")" "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | sh_ "umask 077; cat > $remote.conf"
-  sh_ "CLASSPATH=$REMOTE setsid nohup app_process / --nice-name=phone-switch-panel PhoneSwitch panel $remote.conf $remote.html >$remote.log 2>&1 </dev/null &"
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    ! sh_ cat "$remote.log" | grep -q '^panel=' || { echo "Панель: http://phoneswitch.local:8080 или http://$(sh_ cat "$remote.log" | tr -d '\r' | sed -n 's/^panel=//p' | tail -1)"; return; }
+  sh_ "mkdir -p $REMOTE_DIR && chmod 700 $REMOTE_DIR"
+  "$ADB" -d push "$ROOT/src/panel.html" "$REMOTE_DIR/panel.html" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
+  sh_ "umask 077; cat > $REMOTE_DIR/settings" < "$CONF" # through stdin, so that passwords stay out of argv
+  sh_ "CLASSPATH=$REMOTE setsid nohup app_process / --nice-name=phone-switch-panel PhoneSwitch panel $REMOTE_DIR >$log 2>&1 </dev/null &"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    ! sh_ cat "$log" | grep -q '^panel=' || { echo "Панель: http://phoneswitch.local:8080 или http://$(sh_ cat "$log" | tr -d '\r' | sed -n 's/^panel=//p' | tail -1)"; return; }
     sleep 0.5
   done
-  die "панель не запустилась: $(sh_ tail -1 "$remote.log")"
+  [ -n "$(panel_pid)" ] || die "панель не запустилась: $(sh_ tail -1 "$log")"
+  echo "Панель запущена и появится вместе с точкой."
 }
 
 panel() {
-  local file="${CONF%/*}/panel"
-  load
   case "${1:-on}" in
     on)
-      [ -f "$file" ] || (umask 077; openssl rand -hex 6 > "$file")
-      panel_start "$file"
+      put panel 1
+      [ -n "$(key panel_password)" ] || put panel_password "$(openssl rand -hex 6)"
+      [ -n "$(key app_token)" ] || put app_token "$(openssl rand -hex 24)"
+      panel_start
       echo "Имя: admin. Пароль: phone-switch panel password" ;;
-    off) panel_stop; rm -f "$file"; echo "Панель выключена." ;;
-    password) [ -f "$file" ] || die "панель ещё не включали: phone-switch panel"; cat "$file" ;;
+    off) panel_stop; put panel 0; echo "Панель выключена." ;;
+    password) key panel_password ;;
     *) die "panel on, off или password" ;;
   esac
+}
+
+# The native app for the phone's screen. It talks to the panel process, so it needs the panel on.
+APK="$ROOT/build/phone-switch.apk"
+APP_ID=dev.phoneswitch.app
+
+build_app() {
+  local bt jar out
+  bt="$(ls -d "$SDK"/build-tools/* | tail -1)"; jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar | tail -1)"; out="$(mktemp -d)"
+  mkdir -p "$ROOT/build" "$out/classes"
+  "$bt/aapt2" compile --dir "$ROOT/app/res" -o "$out/res.zip"
+  "$bt/aapt2" link -I "$jar" --manifest "$ROOT/app/AndroidManifest.xml" --java "$out/gen" -o "$out/app.apk" "$out/res.zip"
+  javac -nowarn --release 17 -cp "$jar" -d "$out/classes" "$ROOT"/app/src/*.java "$out/gen/dev/phoneswitch/app/R.java"
+  "$bt/d8" --min-api 36 --lib "$jar" --output "$out" "$out"/classes/dev/phoneswitch/app/*.class
+  (cd "$out" && zip -q app.apk classes.dex)
+  "$bt/zipalign" -f 4 "$out/app.apk" "$out/aligned.apk"
+  [ -f "$HOME/.android/debug.keystore" ] || keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android \
+    -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+  "$bt/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android "$out/aligned.apk"
+  mv "$out/aligned.apk" "$APK"
+  rm -rf "$out"
+}
+
+app_installed() { # exactly this build
+  local path
+  path="$(sh_ pm path "$APP_ID" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+  [ -n "$path" ] && [ "$(sh_ sha256sum "$path" | cut -d' ' -f1)" = "$(shasum -a 256 "$APK" | cut -d' ' -f1)" ]
+}
+
+app() {
+  if [ ! -f "$APK" ] || [ -n "$(find "$ROOT/app" -type f -newer "$APK")" ]; then build_app; fi
+  if ! app_installed && ! "$ADB" -d install -r "$APK" >/dev/null 2>&1; then
+    "$ADB" -d push "$APK" /sdcard/Download/PhoneSwitch.apk >/dev/null 2>&1 || die "не удалось скопировать приложение на телефон"
+    die "телефон не разрешает установку с компьютера. Откройте на нём «Проводник» → Загрузки → PhoneSwitch.apk, установите и повторите phone-switch app"
+  fi
+  panel on >/dev/null
+  key app_token | sh_ "run-as $APP_ID sh -c 'umask 077; mkdir -p files; cat > files/token'" # through stdin, not argv
+  sh_ "am start -n $APP_ID/.MainActivity" >/dev/null
+  echo "Приложение PhoneSwitch связано со свитчем и открыто на телефоне."
 }
 
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
@@ -84,17 +147,14 @@ upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1
 ap_freq() { sh_ dumpsys wifi 2>/dev/null | sed -nE 's/.*SoftApInfo\{bandwidth= [0-9]+, frequency= ([0-9]+).*/\1/p' | tail -1; }
 
 start() {
-  load
-  local band="$BAND" freq
+  local freq five=0 ssid
+  ssid="$(key ssid)"
   freq="$(upstream_freq)"
-  # Use the other band than the uplink, so that both radios work at full speed.
-  if [ "$band" = auto ]; then
-    if [ -n "$freq" ] && [ "$freq" -gt 4000 ]; then band=2; else band=5; fi
-  fi
-  printf '%s\n' "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | agent start
+  [ -z "$freq" ] || [ "$freq" -lt 4000 ] || five=1
+  sh_ "UPLINK_5GHZ=$five CLASSPATH=$REMOTE app_process / PhoneSwitch start" < "$CONF"
   sleep 3
-  echo "Точка «${SSID}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
-  [ ! -f "${CONF%/*}/panel" ] || panel_start "${CONF%/*}/panel"
+  echo "Точка «${ssid}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
+  [ "$(key panel)" != 1 ] || panel_start
   [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
 }
 
@@ -237,46 +297,51 @@ uplink() {
   wait_uplink "$1"
 }
 
-save() { (umask 077; printf '%s\n' "$SSID" "$PASS" "$BAND" "$MAX" "$ROUTER" > "$CONF"); }
-
 subnet() {
-  load
   local ip="${1:-}" re='^(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}$' o
   if [ "$ip" != auto ]; then
-    [[ "$ip" =~ $re ]] || die "укажите auto или частный адрес роутера: phone-switch subnet 192.168.100.1"
+    [[ "$ip" =~ $re ]] || die "укажите auto или частный адрес роутера: phone-switch subnet 192.168.50.1"
     for o in ${ip//./ }; do [ "$o" -le 255 ] || die "неверный адрес: $ip"; done
     case "${ip##*.}" in 0|2|255) die "адрес роутера не может кончаться на .0, .2 или .255";; esac
   fi
-  ROUTER="$ip"; save
+  put router "$ip"
   echo "Сохранено. Применить: phone-switch restart"
   [ "$ip" = auto ] || echo "DHCP выдаст только ${ip%.*}.2 одному устройству. Остальным: свободный адрес ${ip%.*}.x, маска 255.255.255.0, шлюз и DNS $ip"
 }
 
 setup() {
-  load
   local ssid pass band
-  read -rp "Имя точки [$SSID]: " ssid
+  read -rp "Имя точки [$(key ssid)]: " ssid
   read -rsp "Пароль, от 8 символов (Enter: оставить текущий): " pass; echo
-  read -rp "Диапазон auto/2/5 [$BAND]: " band
-  ssid="${ssid:-$SSID}"; pass="${pass:-$PASS}"; band="${band:-$BAND}"
+  read -rp "Диапазон auto/2/5 [$(key band)]: " band
+  ssid="${ssid:-$(key ssid)}"; pass="${pass:-$(key password)}"; band="${band:-$(key band)}"
   [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "пароль должен быть от 8 до 63 символов"
   case "$band" in auto|2|5) ;; *) die "диапазон: auto, 2 или 5";; esac
-  SSID="$ssid"; PASS="$pass"; BAND="$band"; save
-  echo "Сохранено. Применить: phone-switch restart"
+  put ssid "$ssid"; put password "$pass"; put band "$band"
+  echo "Сохранено. Применить: phone-switch restart. Остальные настройки есть в панели."
 }
 
-case "${1:-help}" in
-  start) prepare; start ;;
-  stop) prepare; agent stop ;;
-  restart) prepare; agent stop; sleep 3; start ;;
-  status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
-  uplink) shift; prepare; uplink "$@" ;;
-  bridge) shift; prepare; bridge "$@" ;;
-  panel) shift; [ "${1:-}" = password ] || prepare; panel "$@" ;;
-  connect) prepare; connect ;;
-  setup) setup ;;
-  subnet) shift; subnet "$@" ;;
-  password) load; echo "$PASS" ;;
-  build) build ;;
-  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
-esac
+# For commands that also work without the phone.
+sync() { if [ "$("$ADB" -d get-state 2>/dev/null)" = device ]; then pull; else load; fi; }
+
+# The whole file is read before anything runs, so editing it does not break a running bridge.
+main() {
+  case "${1:-help}" in
+    start) prepare; pull; start ;;
+    stop) prepare; agent stop ;;
+    restart) prepare; pull; agent stop; sleep 3; start ;;
+    status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
+    uplink) shift; prepare; uplink "$@" ;;
+    bridge) shift; prepare; bridge "$@" ;;
+    panel) shift; if [ "${1:-}" = password ]; then sync; else prepare; pull; fi; panel "$@" ;;
+    app) prepare; pull; app ;;
+    connect) prepare; connect ;;
+    setup) sync; setup ;;
+    subnet) shift; sync; subnet "$@" ;;
+    password) sync; key password ;;
+    build) build ;;
+    *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | app | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
+  esac
+}
+
+main "$@"; exit
