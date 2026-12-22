@@ -1,0 +1,116 @@
+#!/bin/bash
+# Turns a USB-connected Android phone into a Wi-Fi switch/router. See README.md.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+ADB="${ADB:-$SDK/platform-tools/adb}"
+CONF="${PHONE_SWITCH_CONFIG:-$HOME/.config/phone-switch/config}"
+JAR="$ROOT/build/phone-switch.jar"
+REMOTE=/data/local/tmp/phone-switch.jar
+
+die() { echo "Ошибка: $*" >&2; exit 1; }
+sh_() { "$ADB" -d shell "$@"; }
+quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+
+build() {
+  local jar out
+  jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar | tail -1)"
+  out="$(mktemp -d)"
+  javac -nowarn --release 17 -cp "$jar" -d "$out" "$ROOT/src/PhoneSwitch.java"
+  mkdir -p "$ROOT/build"
+  "$(ls -d "$SDK"/build-tools/*/d8 | tail -1)" --min-api 36 --lib "$jar" --output "$JAR" "$out"/*.class
+  rm -rf "$out"
+}
+
+prepare() {
+  [ -x "$ADB" ] || die "adb не найден: $ADB"
+  [ "$("$ADB" -d get-state 2>/dev/null)" = device ] || die "телефон не виден по USB. Включите «Отладку по USB» и подтвердите доступ на экране."
+  [ "$(sh_ getprop ro.build.version.sdk | tr -d '\r')" -ge 36 ] || die "нужен Android 16 или новее"
+  if [ ! -f "$JAR" ] || [ "$ROOT/src/PhoneSwitch.java" -nt "$JAR" ]; then build; fi
+  "$ADB" -d push "$JAR" "$REMOTE" >/dev/null 2>&1 || die "не удалось скопировать программу на телефон"
+}
+
+agent() { sh_ "CLASSPATH=$REMOTE app_process / PhoneSwitch $1"; }
+
+load() {
+  if [ ! -f "$CONF" ]; then
+    mkdir -p "$(dirname "$CONF")"
+    (umask 077; printf 'PhoneSwitch\n%s\nauto\n0\n' "$(openssl rand -hex 8)" > "$CONF")
+  fi
+  { read -r SSID; read -r PASS; read -r BAND; read -r MAX; } < "$CONF"
+}
+
+upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
+
+start() {
+  load
+  local band="$BAND" freq
+  freq="$(upstream_freq)"
+  # Use the other band than the uplink, so that both radios work at full speed.
+  if [ "$band" = auto ]; then
+    if [ -n "$freq" ] && [ "$freq" -gt 4000 ]; then band=2; else band=5; fi
+  fi
+  printf '%s\n%s\n%s\n%s\n' "$SSID" "$PASS" "$band" "$MAX" | agent start
+  echo "Точка «${SSID}» включена, ${band} ГГц. Пароль: phone-switch password"
+  [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
+}
+
+saved_id() {
+  sh_ cmd wifi list-networks | tr -d '\r' | SSID="$1" awk 'NR>1 {
+    id=$1; name=$0; sub(/^ *[0-9]+ +/,"",name); sub(/  +[^ ].*$/,"",name)
+    if (name==ENVIRON["SSID"]) {print id; exit} }'
+}
+
+wait_uplink() {
+  local i code
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -z "$(upstream_freq)" ] || { echo "Телефон подключён к источнику интернета."; return 0; }
+    # Status 17: the access point has no free client slots, so waiting longer does not help.
+    code="$(sh_ "logcat -d -T '$SINCE' -s wpa_supplicant" | sed -nE 's/.*ASSOC-REJECT.*status_code=([0-9]+).*/\1/p' | tail -1)"
+    [ "$code" != 17 ] || die "сеть отказала телефону: в ней нет места для нового устройства (код 17). Отключите от неё лишнее устройство или увеличьте лимит."
+    sleep 2
+  done
+  die "телефон не подключился к сети за 20 секунд${code:+ (код отказа $code)}"
+}
+
+uplink() {
+  [ $# -ge 1 ] || die "укажите имя сети: phone-switch uplink <сеть>"
+  local pass id
+  SINCE="$(sh_ "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
+  id="$(saved_id "$1")"
+  if [ -n "$id" ]; then
+    sh_ cmd wifi set-wifi-enabled enabled
+    echo "$id" | agent connect
+    wait_uplink; return
+  fi
+  read -rsp "Пароль сети «$1» (Enter, если сеть открытая): " pass; echo
+  sh_ cmd wifi set-wifi-enabled enabled
+  if [ -n "$pass" ]; then sh_ "cmd wifi connect-network $(quote "$1") wpa2 $(quote "$pass")"
+  else sh_ "cmd wifi connect-network $(quote "$1") open"; fi
+  wait_uplink
+}
+
+setup() {
+  load
+  local ssid pass band
+  read -rp "Имя точки [$SSID]: " ssid
+  read -rsp "Пароль, от 8 символов (Enter: оставить текущий): " pass; echo
+  read -rp "Диапазон auto/2/5 [$BAND]: " band
+  ssid="${ssid:-$SSID}"; pass="${pass:-$PASS}"; band="${band:-$BAND}"
+  [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "пароль должен быть от 8 до 63 символов"
+  case "$band" in auto|2|5) ;; *) die "диапазон: auto, 2 или 5";; esac
+  (umask 077; printf '%s\n%s\n%s\n%s\n' "$ssid" "$pass" "$band" "$MAX" > "$CONF")
+  echo "Сохранено. Применить: phone-switch restart"
+}
+
+case "${1:-help}" in
+  start) prepare; start ;;
+  stop) prepare; agent stop ;;
+  restart) prepare; agent stop; sleep 3; start ;;
+  status) prepare; agent status; echo "uplink_mhz=$(upstream_freq)" ;;
+  uplink) shift; prepare; uplink "$@" ;;
+  setup) setup ;;
+  password) load; echo "$PASS" ;;
+  build) build ;;
+  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | setup | password | build" ;;
+esac
