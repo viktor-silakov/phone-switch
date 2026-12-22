@@ -62,6 +62,8 @@ adb -d shell 'printf "HEAD /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gst
 - Android обновляет список сетей не на каждый `start-scan`: записи бывают старше минуты, поэтому порог 3 минуты.
 - `WakeLock` от `shell` работает, только если `PowerManager` получает контекст с пакетом `com.android.shell`. Проверка: `PhoneSwitch awake`.
 - `adb install` на HyperOS отвечает `INSTALL_FAILED_USER_RESTRICTED`, пока пользователь не включит «Установка через USB».
+- `input tap` и `input keyevent` на HyperOS падают с `INJECT_EVENTS`. Работает виртуальный тачскрин через `/system/bin/hid` (`tools/touch.py`).
+  В описании нужны Contact ID и Contact Count, иначе Android считает его тачпадом. Экран гасит `cmd power sleep`, будит `cmd power wakeup 0`.
 - Приложению нельзя выдать право управлять точкой: `TETHER_PRIVILEGED` только у системных пакетов и `shell`. Поэтому оно просит процесс панели.
 - bash 3.2 раскрывает `{a,b}` внутри `"$(cmd "{\"a\":1,\"b\":2}")"`: JSON с запятой клади сначала в переменную.
 - Не проверено на живой точке: применение настроек из панели, возврат прежних, пауза, блокировка хоста.

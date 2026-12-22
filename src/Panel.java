@@ -365,7 +365,7 @@ final class Panel {
                 return ok;
             }
             case "POST /screen-off":
-                command("input", "keyevent", "KEYCODE_SLEEP");
+                command("cmd", "power", "sleep"); // "input" is blocked on HyperOS
                 return ok;
             case "POST /panel-password": {
                 if (!same(body.getString("current"), settings.get("panel_password"))) {
