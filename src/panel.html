@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneSwitch</title>
+<style>
+:root { --base: #f6f7f8; --raised: #fff; --text: #16191d; --muted: #59626d; --line: #d9dde2; --accent: #0b5cad; --bad: #b3261e; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --base: #14171a; --raised: #1d2125; --text: #eceff2; --muted: #a3adb8; --line: #343a41; --accent: #7ab8f5; --bad: #ff9a91; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px 16px 48px; background: var(--base); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 640px; margin: 0 auto; }
+h1 { font-size: 24px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 16px; margin: 32px 0 8px; }
+#state { margin: 4px 0 0; color: var(--muted); min-height: 24px; }
+#state.bad { color: var(--bad); font-weight: 600; }
+dl, ul { margin: 0; padding: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; }
+dl { margin-top: 24px; }
+dl div, li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
+dl div:first-child, li:first-child { border-top: 0; }
+dt, .mac { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+li { list-style: none; }
+li > span { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mac { display: block; font-size: 14px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+button { font: inherit; font-weight: 600; min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--accent); cursor: pointer; }
+button.stop { color: var(--bad); }
+button:hover { border-color: currentColor; }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button:disabled { color: var(--muted); cursor: default; border-color: var(--line); }
+.note { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="name">PhoneSwitch</h1>
+<p id="state" role="status">Загружаю состояние…</p>
+<dl>
+<div><dt>Интернет</dt><dd id="internet">…</dd></div>
+<div><dt>Источник Wi-Fi</dt><dd id="uplink">…</dd></div>
+<div><dt>Адрес свитча</dt><dd id="address">…</dd></div>
+<div><dt>Заряд телефона</dt><dd id="battery">…</dd></div>
+</dl>
+<h2 id="count">Хосты</h2>
+<ul id="hosts"><li>…</li></ul>
+<div class="actions">
+<button id="restart" disabled>Перезапустить точку</button>
+<button id="stop" class="stop" disabled>Выключить точку</button>
+</div>
+<p class="note">После выключения панель тоже пропадёт. Включить точку снова можно с Mac, к которому телефон подключён кабелем.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let pausedUntil = 0, stopped = false;
+function state(text, bad) { $('state').textContent = text; $('state').className = bad ? 'bad' : ''; }
+function buttons(on) { $('restart').disabled = $('stop').disabled = !on; }
+function show(s) {
+  $('name').textContent = s.name;
+  $('internet').textContent = s.internet ? 'Работает' : 'Нет';
+  $('uplink').textContent = s.uplink ?? 'Не подключён';
+  $('address').textContent = s.address;
+  $('battery').textContent = s.battery === null ? 'Неизвестно' : s.battery + '%';
+  $('count').textContent = 'Хосты: ' + s.hosts.length;
+  $('hosts').replaceChildren(...(s.hosts.length ? s.hosts : [null]).map(h => {
+    const li = document.createElement('li');
+    if (!h) { li.textContent = 'Пока никто не подключён'; return li; }
+    const who = document.createElement('span'), mac = document.createElement('span'), ip = document.createElement('span');
+    who.textContent = h.name || 'Без имени'; mac.className = 'mac'; mac.textContent = h.mac; who.append(mac);
+    ip.textContent = h.ip || 'Адрес задан вручную';
+    li.append(who, ip);
+    return li;
+  }));
+}
+async function refresh() {
+  if (!stopped && Date.now() > pausedUntil) {
+    try {
+      const r = await fetch('/status', { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw 0;
+      show(await r.json());
+      if (Date.now() > pausedUntil && !stopped) { state('Точка работает'); buttons(true); }
+    } catch { if (Date.now() > pausedUntil && !stopped) { state('Нет связи со свитчем. Проверьте, что вы в его сети Wi-Fi.', true); buttons(false); } }
+  }
+  setTimeout(refresh, 5000);
+}
+async function act(path, question, done, pause) {
+  if (!confirm(question)) return;
+  buttons(false);
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'X-Phone-Switch': '1' } });
+    if (!r.ok) throw 0;
+    pausedUntil = Date.now() + pause; stopped = path === '/stop'; state(done);
+  } catch { state('Команда не выполнена. Попробуйте ещё раз.', true); buttons(true); }
+}
+$('restart').onclick = () => act('/restart', 'Перезапустить точку? Все хосты потеряют связь примерно на 15 секунд.', 'Перезапускаю точку. Если Wi-Fi не вернётся сам, подключитесь к нему снова.', 15000);
+$('stop').onclick = () => act('/stop', 'Выключить точку? Включить её снова можно только с Mac по кабелю.', 'Точка выключена.', 0);
+refresh();
+</script>
+</body>
+</html>

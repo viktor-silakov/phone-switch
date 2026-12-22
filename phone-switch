@@ -41,6 +41,43 @@ load() {
   ROUTER="${ROUTER:-auto}" # configs made before the subnet command have no such line
 }
 
+# The panel runs on the phone by itself, so it survives unplugging the cable but not a phone reboot.
+panel_pid() { sh_ pidof phone-switch-panel 2>/dev/null | tr -d '\r' || true; }
+
+panel_stop() {
+  local pid; pid="$(panel_pid)"
+  [ -z "$pid" ] || sh_ kill $pid
+}
+
+panel_start() {
+  local file="$1" band="$BAND" i remote=/data/local/tmp/phone-switch-panel
+  [ "$band" != auto ] || band=5
+  panel_stop
+  "$ADB" -d push "$ROOT/src/panel.html" "$remote.html" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
+  # The settings go through stdin into a private file, which the panel deletes after reading.
+  printf '%s\n' "$(cat "$file")" "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | sh_ "umask 077; cat > $remote.conf"
+  sh_ "CLASSPATH=$REMOTE setsid nohup app_process / --nice-name=phone-switch-panel PhoneSwitch panel $remote.conf $remote.html >$remote.log 2>&1 </dev/null &"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    ! sh_ cat "$remote.log" | grep -q '^panel=' || { echo "Панель: http://phoneswitch.local:8080 или http://$(sh_ cat "$remote.log" | tr -d '\r' | sed -n 's/^panel=//p' | tail -1)"; return; }
+    sleep 0.5
+  done
+  die "панель не запустилась: $(sh_ tail -1 "$remote.log")"
+}
+
+panel() {
+  local file="${CONF%/*}/panel"
+  load
+  case "${1:-on}" in
+    on)
+      [ -f "$file" ] || (umask 077; openssl rand -hex 6 > "$file")
+      panel_start "$file"
+      echo "Имя: admin. Пароль: phone-switch panel password" ;;
+    off) panel_stop; rm -f "$file"; echo "Панель выключена." ;;
+    password) [ -f "$file" ] || die "панель ещё не включали: phone-switch panel"; cat "$file" ;;
+    *) die "panel on, off или password" ;;
+  esac
+}
+
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
 
 # Android may widen the requested band, so report the frequency the hotspot really uses.
@@ -57,6 +94,7 @@ start() {
   printf '%s\n' "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | agent start
   sleep 3
   echo "Точка «${SSID}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
+  [ ! -f "${CONF%/*}/panel" ] || panel_start "${CONF%/*}/panel"
   [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
 }
 
@@ -234,10 +272,11 @@ case "${1:-help}" in
   status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
   uplink) shift; prepare; uplink "$@" ;;
   bridge) shift; prepare; bridge "$@" ;;
+  panel) shift; [ "${1:-}" = password ] || prepare; panel "$@" ;;
   connect) prepare; connect ;;
   setup) setup ;;
   subnet) shift; subnet "$@" ;;
   password) load; echo "$PASS" ;;
   build) build ;;
-  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
+  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
 esac

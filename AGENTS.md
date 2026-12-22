@@ -12,6 +12,13 @@
 
 `adb` не в PATH: `~/Library/Android/sdk/platform-tools/adb`. Для управления нужен кабель, самой точке он не нужен.
 
+## Панель
+
+- `./phone-switch panel` перезапускает только панель, точку и хосты не трогает. Пароль лежит в `~/.config/phone-switch/panel`, не выводи его.
+- Проверка с этого Mac: `./phone-switch bridge <адрес свитча>:8080 18080`, затем `curl` с заголовком `Host: phoneswitch.local:8080`.
+- `POST /restart` и `POST /stop` рвут связь у всех хостов: только с согласия пользователя.
+- Журнал: `/data/local/tmp/phone-switch-panel.log`. Процесс на телефоне: `pidof phone-switch-panel`.
+
 ## Вторая сеть (основной способ)
 
 `./phone-switch connect` даёт этому Mac прямой доступ к хостам точки по их IP, интернет остаётся на текущем Wi-Fi.
