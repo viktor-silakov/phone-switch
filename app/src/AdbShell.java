@@ -66,6 +66,22 @@ final class AdbShell {
         }
     }
 
+    /** True when wireless debugging listens on this port. */
+    static boolean answers(int port) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress("127.0.0.1", port), 300);
+            s.setSoTimeout(1000);
+            AdbShell a = new AdbShell();
+            a.in = new DataInputStream(s.getInputStream());
+            a.out = s.getOutputStream();
+            a.send(CNXN, 0x01000001, MAX, "host::\0");
+            a.expect(STLS);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private void send(int command, int arg0, int arg1, String text) throws IOException {
         byte[] body = text.getBytes(StandardCharsets.UTF_8);
         int sum = 0;

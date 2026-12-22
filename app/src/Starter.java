@@ -13,20 +13,14 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.net.nsd.NsdManager;
-import android.net.nsd.NsdServiceInfo;
 import android.provider.Settings;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.NetworkInterface;
 import java.net.Socket;
 import java.security.GeneralSecurityException;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Starts the switch without a computer, for example after a reboot. An app may not control the hotspot, so it asks the shell user
@@ -34,7 +28,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class Starter extends JobService {
     private static final String TAG = "PhoneSwitch", SETTING = "adb_wifi_enabled", CHANNEL = "start";
-    private static final int NOW = 1, WAIT = 2, NOTE = 1;
+    private static final int NOW = 1, WAIT = 2, NOTE = 1, FIRST_PORT = 30000, LAST_PORT = 61000;
 
     /** A reason the person can act on. */
     static final class Problem extends Exception { Problem(String m) { super(m); } }
@@ -95,7 +89,11 @@ public final class Starter extends JobService {
         if (!linked(c)) throw new Problem("Запуск без компьютера ещё не настроен. Один раз выполните на Mac: phone-switch autostart");
         if (!debuggingOn(c) && canSwitch(c)) switchOn(c);
         if (!debuggingOn(c)) throw new Problem("Включите «Отладку по Wi-Fi» в настройках для разработчиков, и свитч запустится сам.");
-        int port = port(c);
+        int port = port();
+        for (int i = 0; i < 5 && port == 0; i++) { // the switch turns on a moment before the port opens
+            try { Thread.sleep(1000); } catch (InterruptedException e) { break; }
+            port = port();
+        }
         if (port == 0) throw new Problem("«Отладка по Wi-Fi» включена, но не отвечает. Выключите и включите её снова.");
         try {
             String answer = AdbShell.run(port, key(c), cert(c), "sh /data/local/tmp/phone-switch/start.sh 2>&1");
@@ -111,45 +109,21 @@ public final class Starter extends JobService {
         try (Socket s = new Socket()) { s.connect(new InetSocketAddress("127.0.0.1", 8081), 1000); return true; } catch (IOException e) { return false; }
     }
 
-    /** Wireless debugging listens on a random port and announces it over mDNS. Other phones may announce theirs too. */
-    private static int port(Context c) {
-        NsdManager nsd = c.getSystemService(NsdManager.class);
-        BlockingQueue<NsdServiceInfo> found = new LinkedBlockingQueue<>();
-        NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
-            @Override public void onServiceFound(NsdServiceInfo s) { found.add(s); }
-            @Override public void onServiceLost(NsdServiceInfo s) { }
-            @Override public void onDiscoveryStarted(String t) { }
-            @Override public void onDiscoveryStopped(String t) { }
-            @Override public void onStartDiscoveryFailed(String t, int e) { }
-            @Override public void onStopDiscoveryFailed(String t, int e) { }
-        };
-        nsd.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, listener);
-        long end = System.currentTimeMillis() + 15000;
-        try {
-            for (long left; (left = end - System.currentTimeMillis()) > 0; ) {
-                NsdServiceInfo s = found.poll(left, TimeUnit.MILLISECONDS);
-                if (s == null) break;
-                BlockingQueue<Integer> answer = new LinkedBlockingQueue<>();
-                nsd.resolveService(s, new NsdManager.ResolveListener() {
-                    @Override public void onResolveFailed(NsdServiceInfo i, int e) { answer.add(0); }
-                    @Override public void onServiceResolved(NsdServiceInfo i) { answer.add(isMine(i) ? i.getPort() : 0); }
-                });
-                Integer port = answer.poll(5, TimeUnit.SECONDS);
-                if (port != null && port != 0) return port;
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } finally {
-            nsd.stopServiceDiscovery(listener);
+    /**
+     * Wireless debugging listens on a random port. Its mDNS announcement can be missing after a reboot, so the app tries this phone's own
+     * ports instead: a closed one refuses at once, and only adbd answers the adb greeting.
+     */
+    private static int port() {
+        AtomicInteger next = new AtomicInteger(FIRST_PORT), found = new AtomicInteger();
+        Thread[] workers = new Thread[8];
+        for (int i = 0; i < workers.length; i++) {
+            workers[i] = new Thread(() -> {
+                for (int p; found.get() == 0 && (p = next.getAndIncrement()) <= LAST_PORT; ) if (AdbShell.answers(p)) found.set(p);
+            });
+            workers[i].start();
         }
-        return 0;
-    }
-
-    private static boolean isMine(NsdServiceInfo i) {
-        for (InetAddress a : i.getHostAddresses()) {
-            try { if (NetworkInterface.getByInetAddress(a) != null) return true; } catch (IOException e) { /* not ours */ }
-        }
-        return false;
+        try { for (Thread w : workers) w.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return found.get();
     }
 
     private void note(String message) {
