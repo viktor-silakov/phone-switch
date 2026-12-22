@@ -57,7 +57,7 @@ public final class Starter extends JobService {
 
     private static void schedule(Context c, int id) {
         JobInfo.Builder b = new JobInfo.Builder(id, new ComponentName(c, Starter.class));
-        if (id == WAIT) b.addTriggerContentUri(new JobInfo.TriggerContentUri(Settings.Global.getUriFor(SETTING), 0)).setTriggerContentUpdateDelay(1000);
+        if (id == WAIT) b.addTriggerContentUri(new JobInfo.TriggerContentUri(Settings.Global.getUriFor(SETTING), 0)).setTriggerContentUpdateDelay(1000).setTriggerContentMaxDelay(2000);
         else b.setMinimumLatency(15000).setOverrideDeadline(30000); // Android restores wireless debugging a little after boot
         c.getSystemService(JobScheduler.class).schedule(b.build());
     }
@@ -88,7 +88,7 @@ public final class Starter extends JobService {
     static synchronized void start(Context c) throws Problem {
         if (!linked(c)) throw new Problem("Запуск без компьютера ещё не настроен. Один раз выполните на Mac: phone-switch autostart");
         if (!debuggingOn(c) && canSwitch(c)) switchOn(c);
-        if (!debuggingOn(c)) throw new Problem("Включите «Отладку по Wi-Fi» в настройках для разработчиков, и свитч запустится сам.");
+        if (!debuggingOn(c)) throw new Problem("Нажмите «Отладка по Wi-Fi» в шторке или включите её в настройках для разработчиков, и свитч запустится сам.");
         int port = port();
         for (int i = 0; i < 5 && port == 0; i++) { // the switch turns on a moment before the port opens
             try { Thread.sleep(1000); } catch (InterruptedException e) { break; }
