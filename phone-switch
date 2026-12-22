@@ -368,7 +368,7 @@ main() {
     bridge) shift; prepare; bridge "$@" ;;
     panel) shift; if [ "${1:-}" = password ]; then sync; else prepare; pull; fi; panel "$@" ;;
     app) prepare; pull; app ;;
-    autostart) shift; prepare; autostart "$@" ;;
+    autostart) shift; prepare </dev/null; autostart "$@" ;; # adb would eat the typed code
     connect) prepare; connect ;;
     setup) sync; setup ;;
     subnet) shift; sync; subnet "$@" ;;
