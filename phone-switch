@@ -62,16 +62,19 @@ saved_id() {
     if (name==ENVIRON["SSID"]) {print id; exit} }'
 }
 
-wait_uplink() {
+uplink_ssid() { sh_ cmd wifi status | tr -d '\r' | sed -nE 's/^Wifi is connected to "(.*)"$/\1/p' | head -1; }
+
+wait_uplink() { # $1: the requested network; the phone may auto-join another saved one
   local i code
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    [ -z "$(upstream_freq)" ] || { echo "Телефон подключён к источнику интернета."; return 0; }
+    [ "$(uplink_ssid)" != "$1" ] || { echo "Телефон подключён к источнику интернета."; return 0; }
     # Status 17: the access point has no free client slots, so waiting longer does not help.
     code="$(sh_ "logcat -d -T '$SINCE' -s wpa_supplicant" | sed -nE 's/.*ASSOC-REJECT.*status_code=([0-9]+).*/\1/p' | tail -1)"
     [ "$code" != 17 ] || die "сеть отказала телефону: в ней нет места для нового устройства (код 17). Отключите от неё лишнее устройство или увеличьте лимит."
     sleep 2
   done
-  die "телефон не подключился к сети за 20 секунд${code:+ (код отказа $code)}"
+  code="${code:+ (код отказа $code)}"; i="$(uplink_ssid)"
+  die "телефон не подключился к «$1» за 20 секунд${code}${i:+. Сейчас он в другой сети: «$i»}"
 }
 
 uplink() {
@@ -84,17 +87,17 @@ uplink() {
     # A stale scan list makes the phone skip the network, so refresh it before each attempt.
     sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
     echo "$id" | agent connect
-    (wait_uplink) && return
+    (wait_uplink "$1") && return
     echo "Повторяю подключение…"
     sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
     echo "$id" | agent connect
-    wait_uplink; return
+    wait_uplink "$1"; return
   fi
   read -rsp "Пароль сети «$1» (Enter, если сеть открытая): " pass; echo
   sh_ cmd wifi set-wifi-enabled enabled
   if [ -n "$pass" ]; then sh_ "cmd wifi connect-network $(quote "$1") wpa2 $(quote "$pass")"
   else sh_ "cmd wifi connect-network $(quote "$1") open"; fi
-  wait_uplink
+  wait_uplink "$1"
 }
 
 save() { (umask 077; printf '%s\n' "$SSID" "$PASS" "$BAND" "$MAX" "$ROUTER" > "$CONF"); }
