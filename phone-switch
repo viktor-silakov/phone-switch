@@ -97,6 +97,64 @@ bridge() {
   echo "Мост остановлен: связь с телефоном прервана."
 }
 
+T2S_URL=https://github.com/xjasonlyu/tun2socks/releases/download/v2.7.0/tun2socks-darwin-arm64.zip
+T2S_ZIP_SUM=7c5ebfe2ffb60ecf6e958cc5bbf3e06e74b8b33575ffbb4ba4f6f785a647f1ad
+T2S_BIN_SUM=1b7e27ddecb688bc2ec56f7d13f6a3f8aba09538918ae255566a290fab78f16b
+
+get_tun2socks() {
+  local bin="$ROOT/build/tun2socks" dir
+  [ -x "$bin" ] && [ "$(shasum -a 256 "$bin" | cut -d' ' -f1)" = "$T2S_BIN_SUM" ] && return
+  [ "$(uname -sm)" = "Darwin arm64" ] || die "connect работает только на Mac с Apple Silicon"
+  dir="$(mktemp -d)"
+  curl -fsSL -o "$dir/t.zip" "$T2S_URL" || die "не удалось скачать tun2socks"
+  [ "$(shasum -a 256 "$dir/t.zip" | cut -d' ' -f1)" = "$T2S_ZIP_SUM" ] || die "контрольная сумма tun2socks не совпала"
+  unzip -q "$dir/t.zip" -d "$dir/x"
+  mv "$dir/x/tun2socks-darwin-arm64" "$bin"; chmod +x "$bin"; rm -rf "$dir"
+}
+
+# A second network on this computer: only the hotspot subnet goes to the phone, the rest keeps its route.
+connect() {
+  local addr net port=11080 bridge_pid root_pid log i
+  addr="$(sh_ ip -br -4 addr show ap0 2>/dev/null | tr -d '\r' | awk '{print $3}')"
+  [[ "$addr" == */24 ]] || die "точка выключена. Включить: phone-switch start"
+  net="${addr%.*}.0/24"
+  ! ifconfig | grep -qF "inet ${addr%.*}." || die "этот компьютер уже в подсети $net"
+  ! netstat -rn -f inet | grep -qE "^${net%.0/24}(/24)? .*utun" || die "вторая сеть уже подключена"
+  get_tun2socks
+  log="$(mktemp)"
+  "$ROOT/phone-switch" bridge "" "$port" >"$log" 2>&1 &
+  bridge_pid=$!
+  trap 'kill '"$bridge_pid"' 2>/dev/null; rm -f "'"$log"'"' EXIT
+  trap 'exit 0' INT TERM
+  for i in $(seq 1 40); do
+    ! grep -q SOCKS5 "$log" || break
+    kill -0 "$bridge_pid" 2>/dev/null || die "$(tail -1 "$log")"
+    sleep 0.3
+  done
+  echo "Нужен пароль администратора этого Mac: без него нельзя добавить сетевой интерфейс."
+  set -- "$ROOT/net-up.sh" "$ROOT/build/tun2socks" "$T2S_BIN_SUM" "$net" "$port" "$bridge_pid"
+  if [ -t 0 ]; then sudo -v || die "без пароля вторую сеть не добавить"; sudo -n /bin/bash "$@" &
+  else osascript - "$@" >/dev/null <<'OSA' &
+on run argv
+  set c to "/bin/bash"
+  repeat with a in argv
+    set c to c & " " & quoted form of a
+  end repeat
+  do shell script c with prompt "phone-switch добавит вторую сеть к хостам точки." with administrator privileges
+end run
+OSA
+  fi
+  root_pid=$!
+  for i in $(seq 1 240); do
+    ! netstat -rn -f inet | grep -qE "^${net%.0/24}(/24)? .*utun" || break
+    kill -0 "$root_pid" 2>/dev/null || die "вторая сеть не включилась"
+    sleep 0.5
+  done
+  echo "Вторая сеть $net подключена, интернет идёт как раньше. Отключить: Ctrl+C"
+  wait "$bridge_pid" || true
+  echo "Вторая сеть отключена: связь с телефоном прервана."
+}
+
 saved_id() {
   sh_ cmd wifi list-networks | tr -d '\r' | SSID="$1" awk 'NR>1 {
     id=$1; name=$0; sub(/^ *[0-9]+ +/,"",name); sub(/  +[^ ].*$/,"",name)
@@ -176,9 +234,10 @@ case "${1:-help}" in
   status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
   uplink) shift; prepare; uplink "$@" ;;
   bridge) shift; prepare; bridge "$@" ;;
+  connect) prepare; connect ;;
   setup) setup ;;
   subnet) shift; subnet "$@" ;;
   password) load; echo "$PASS" ;;
   build) build ;;
-  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
+  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
 esac
