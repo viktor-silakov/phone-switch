@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.phoneswitch.app" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.phoneswitch.app" android:versionCode="2" android:versionName="1.1">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- granted only by "phone-switch autostart full" -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- debuggable lets "phone-switch app" hand over the access token through run-as; other apps cannot read it -->
     <application android:label="PhoneSwitch" android:icon="@drawable/icon" android:theme="@style/App" android:debuggable="true"
         android:allowBackup="false" android:usesCleartextTraffic="true">
@@ -11,5 +15,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".Starter" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".Starter$Boot" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

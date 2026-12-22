@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private JSONObject status, settings;
     private String panelPassword = "", shownHosts = "", shownAccess = "";
     private boolean visible;
+    private volatile boolean starting;
     private int session; // grows on every resume, so an old polling chain stops
 
     @Override protected void onCreate(Bundle saved) {
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity {
         page = outer;
         page.addView(button("Выбрать Wi-Fi с интернетом", false, v -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))), top(8));
         enable(false);
+        if (Starter.linked(this)) requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 0); // asks once
     }
 
     @Override protected void onResume() { super.onResume(); visible = true; int id = ++session; poll(id); }
@@ -132,7 +134,9 @@ public final class MainActivity extends Activity {
             } catch (Refused e) {
                 problem = e.getMessage();
             } catch (IOException | JSONException e) {
-                problem = "Программа свитча не запущена. Так бывает после перезагрузки телефона: подключите его кабелем к Mac и выполните phone-switch start.";
+                problem = !Starter.linked(this) ? "Программа свитча не запущена. Так бывает после перезагрузки телефона: подключите его кабелем к Mac и выполните phone-switch start."
+                        : Starter.debuggingOn(this) || Starter.canSwitch(this) ? "Программа свитча не запущена. Нажмите «Запустить»."
+                        : "Программа свитча не запущена. Нажмите «Запустить» и включите «Отладку по Wi-Fi»: без неё Android не даёт управлять точкой.";
             }
             JSONObject st = s, ac = a;
             String p = problem;
@@ -146,11 +150,36 @@ public final class MainActivity extends Activity {
 
     private void offline(String problem) {
         status = null;
+        if (starting) return;
         data.setVisibility(View.GONE);
         state.setText("Свитч недоступен");
         state.setTextColor(getColor(R.color.bad));
         detail.setText(problem);
         enable(false);
+        power.setText("Запустить");
+        power.setEnabled(Starter.linked(this));
+    }
+
+    /** The switch program is not running: start it through wireless debugging, or open the setting for it. */
+    private void launch() {
+        if (!Starter.debuggingOn(this) && !Starter.canSwitch(this)) {
+            new AlertDialog.Builder(this).setTitle("Включите «Отладку по Wi-Fi»")
+                    .setMessage("Она в настройках для разработчиков. Включите её, затем вернитесь сюда и нажмите «Запустить».").setNegativeButton("Отмена", null)
+                    .setPositiveButton("Открыть настройки", (d, i) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))).show();
+            return;
+        }
+        starting = true;
+        state.setText("Запускаю свитч…");
+        state.setTextColor(getColor(R.color.muted));
+        detail.setText("Обычно до 20 секунд, без Wi-Fi до минуты.");
+        enable(false);
+        new Thread(() -> {
+            String problem = null;
+            try { Starter.start(this); } catch (Starter.Problem e) { problem = e.getMessage(); }
+            String p = problem;
+            starting = false;
+            ui.post(() -> { if (p != null) { offline(p); tell(p); } });
+        }).start();
     }
 
     private void enable(boolean on) { for (Button b : new Button[] {power, restart, settingsButton}) b.setEnabled(on); }
@@ -226,7 +255,7 @@ public final class MainActivity extends Activity {
     // ---------------------------------------------------------------- actions
 
     private void power() {
-        if (status == null) return;
+        if (status == null) { launch(); return; }
         if (!status.optBoolean("running") || status.optBoolean("busy")) { send("/start", new JSONObject()); return; }
         String[] names = {"До ручного включения", "На 10 минут", "На 1 час", "На 8 часов"};
         int[] minutes = {0, 10, 60, 480};

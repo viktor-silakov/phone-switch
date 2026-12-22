@@ -78,6 +78,7 @@ panel_start() {
   panel_stop
   sh_ "mkdir -p $REMOTE_DIR && chmod 700 $REMOTE_DIR"
   "$ADB" -d push "$ROOT/src/panel.html" "$REMOTE_DIR/panel.html" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
+  "$ADB" -d push "$ROOT/src/start.sh" "$REMOTE_DIR/start.sh" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
   sh_ "umask 077; cat > $REMOTE_DIR/settings" < "$CONF" # through stdin, so that passwords stay out of argv
   sh_ "CLASSPATH=$REMOTE setsid nohup app_process / --nice-name=phone-switch-panel PhoneSwitch panel $REMOTE_DIR >$log 2>&1 </dev/null &"
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
@@ -136,9 +137,41 @@ app() {
     die "телефон не разрешает установку с компьютера. Откройте на нём «Проводник» → Загрузки → PhoneSwitch.apk, установите и повторите phone-switch app"
   fi
   panel on >/dev/null
-  key app_token | sh_ "run-as $APP_ID sh -c 'umask 077; mkdir -p files; cat > files/token'" # through stdin, not argv
+  key app_token | to_app token
   sh_ "am start -n $APP_ID/.MainActivity" >/dev/null
   echo "Приложение PhoneSwitch связано со свитчем и открыто на телефоне."
+}
+
+to_app() { sh_ "run-as $APP_ID sh -c 'umask 077; mkdir -p files; cat > files/$1'"; } # through stdin, not argv
+
+# Lets the app start the switch without this computer. The app gets its own adb key, and the person approves it with a pairing code.
+# "full" also lets the app turn wireless debugging on by itself after a reboot.
+autostart() {
+  if [ "${1:-}" = full ]; then
+    sh_ pm grant "$APP_ID" android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1 </dev/null \
+      || die "телефон не разрешил. На Xiaomi на время включите «Отладка по USB (настройки безопасности)» и повторите, потом её можно выключить."
+    sleep 12 # Android saves the grant with a delay; a reboot right now would lose it
+    echo "Готово: после перезагрузки телефона приложение само включит отладку по Wi-Fi и запустит свитч."
+    return
+  fi
+  local dir port code local_port=15038 server=15037 answer
+  sh_ "run-as $APP_ID true" >/dev/null 2>&1 </dev/null || die "сначала установите приложение: phone-switch app"
+  echo "На телефоне: Настройки → Для разработчиков → Отладка по Wi-Fi. Включите её и нажмите «Подключить устройство с помощью кода»."
+  read -rp "Порт (после двоеточия) и код с экрана, через пробел: " port code
+  [[ "$port" =~ ^[0-9]{2,5}$ && "$code" =~ ^[0-9]{6}$ ]] || die "нужны порт и код из шести цифр, например: 37123 482913"
+  dir="$(mktemp -d)"
+  trap 'HOME="'"$dir"'" "$ADB" -P '"$server"' kill-server >/dev/null 2>&1; "$ADB" -d forward --remove tcp:'"$local_port"' >/dev/null 2>&1; rm -rf "'"$dir"'"' EXIT
+  mkdir "$dir/.android"
+  "$ADB" keygen "$dir/.android/adbkey" >/dev/null 2>&1
+  openssl req -x509 -new -key "$dir/.android/adbkey" -subj "/CN=phone-switch" -days 3650 -out "$dir/adb.crt" 2>/dev/null || die "openssl не создал сертификат"
+  "$ADB" -d forward "tcp:$local_port" "tcp:$port" >/dev/null
+  # A separate adb server, so that the phone learns the app's key and not this computer's. It leaves the cable to the main one.
+  export ADB_USB=0 ADB_EMU=0
+  answer="$(HOME="$dir" "$ADB" -P "$server" pair "localhost:$local_port" "$code" 2>&1)" || true
+  [[ "$answer" == *"Successfully paired"* ]] || die "телефон не принял код. Откройте окно с кодом заново и повторите"
+  to_app adb.key < "$dir/.android/adbkey"
+  to_app adb.crt < "$dir/adb.crt"
+  echo "Готово: приложение может запускать свитч само."
 }
 
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
@@ -335,12 +368,13 @@ main() {
     bridge) shift; prepare; bridge "$@" ;;
     panel) shift; if [ "${1:-}" = password ]; then sync; else prepare; pull; fi; panel "$@" ;;
     app) prepare; pull; app ;;
+    autostart) shift; prepare; autostart "$@" ;;
     connect) prepare; connect ;;
     setup) sync; setup ;;
     subnet) shift; sync; subnet "$@" ;;
     password) sync; key password ;;
     build) build ;;
-    *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | app | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
+    *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | app | autostart [full] | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
   esac
 }
 
