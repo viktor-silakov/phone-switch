@@ -1,5 +1,6 @@
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.net.LinkAddress;
 import android.net.TetheringManager;
 import android.net.wifi.SoftApConfiguration;
 import android.os.IBinder;
@@ -101,12 +102,13 @@ public final class PhoneSwitch {
         throw new NoSuchMethodException("IWifiManager.connect");
     }
 
-    /** stdin: ssid, passphrase, band (2|5), max clients (0 = driver limit). Keeps the password out of argv. */
+    /** stdin: ssid, passphrase, band (2|5), max clients (0 = driver limit), router IP or "auto". Keeps the password out of argv. */
     private static int start(TetheringManager tm) throws Exception {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         String ssid = in.readLine(), pass = in.readLine();
         int band = "2".equals(in.readLine()) ? 1 : 2; // SoftApConfiguration.BAND_2GHZ / BAND_5GHZ
         int max = Integer.parseInt(in.readLine().trim());
+        String router = in.readLine();
 
         SoftApConfiguration.Builder b = new SoftApConfiguration.Builder();
         set(b, "setSsid", String.class, ssid);
@@ -116,9 +118,16 @@ public final class PhoneSwitch {
         set(b, "setAutoShutdownEnabled", boolean.class, false); // stay up with no clients
         if (max > 0) set(b, "setMaxNumberOfClients", int.class, max);
 
-        TetheringManager.TetheringRequest request =
+        TetheringManager.TetheringRequest.Builder r =
                 new TetheringManager.TetheringRequest.Builder(TetheringManager.TETHERING_WIFI)
-                        .setSoftApConfiguration(b.build()).build();
+                        .setSoftApConfiguration(b.build());
+        if (router != null && !router.equals("auto")) {
+            // Android then serves DHCP to this single client address; other clients need a static IP.
+            String client = router.substring(0, router.lastIndexOf('.')) + ".2";
+            r.getClass().getMethod("setStaticIpv4Addresses", LinkAddress.class, LinkAddress.class)
+                    .invoke(r, address(router), address(client));
+        }
+        TetheringManager.TetheringRequest request = r.build();
         CountDownLatch done = new CountDownLatch(1);
         int[] result = {-1};
         tm.startTethering(request, DIRECT, new TetheringManager.StartTetheringCallback() {
@@ -128,6 +137,10 @@ public final class PhoneSwitch {
         if (!done.await(20, TimeUnit.SECONDS)) throw new IllegalStateException("start timed out");
         System.out.println(result[0] == 0 ? "start=ok" : "start=failed code=" + result[0]);
         return result[0] == 0 ? 0 : 1;
+    }
+
+    private static LinkAddress address(String ip) throws Exception {
+        return LinkAddress.class.getConstructor(String.class).newInstance(ip + "/24");
     }
 
     private static void set(Object target, String name, Class<?> type, Object value) throws Exception {

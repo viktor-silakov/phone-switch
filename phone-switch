@@ -35,9 +35,10 @@ agent() { sh_ "CLASSPATH=$REMOTE app_process / PhoneSwitch $1"; }
 load() {
   if [ ! -f "$CONF" ]; then
     mkdir -p "$(dirname "$CONF")"
-    (umask 077; printf 'PhoneSwitch\n%s\nauto\n0\n' "$(openssl rand -hex 8)" > "$CONF")
+    (umask 077; printf 'PhoneSwitch\n%s\nauto\n0\nauto\n' "$(openssl rand -hex 8)" > "$CONF")
   fi
-  { read -r SSID; read -r PASS; read -r BAND; read -r MAX; } < "$CONF"
+  { read -r SSID; read -r PASS; read -r BAND; read -r MAX; read -r ROUTER || true; } < "$CONF"
+  ROUTER="${ROUTER:-auto}" # configs made before the subnet command have no such line
 }
 
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
@@ -50,7 +51,7 @@ start() {
   if [ "$band" = auto ]; then
     if [ -n "$freq" ] && [ "$freq" -gt 4000 ]; then band=2; else band=5; fi
   fi
-  printf '%s\n%s\n%s\n%s\n' "$SSID" "$PASS" "$band" "$MAX" | agent start
+  printf '%s\n' "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | agent start
   echo "Точка «${SSID}» включена, ${band} ГГц. Пароль: phone-switch password"
   [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
 }
@@ -96,6 +97,20 @@ uplink() {
   wait_uplink
 }
 
+save() { (umask 077; printf '%s\n' "$SSID" "$PASS" "$BAND" "$MAX" "$ROUTER" > "$CONF"); }
+
+subnet() {
+  load
+  local ip="${1:-}" re='^(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.1$' o
+  if [ "$ip" != auto ]; then
+    [[ "$ip" =~ $re ]] || die "укажите auto или частный адрес роутера, который кончается на .1: phone-switch subnet 192.168.100.1"
+    for o in ${ip//./ }; do [ "$o" -le 255 ] || die "неверный адрес: $ip"; done
+  fi
+  ROUTER="$ip"; save
+  echo "Сохранено. Применить: phone-switch restart"
+  [ "$ip" = auto ] || echo "DHCP выдаст только ${ip%.1}.2 одному устройству. Остальным: адрес ${ip%.1}.10-250, маска 255.255.255.0, шлюз и DNS $ip"
+}
+
 setup() {
   load
   local ssid pass band
@@ -105,7 +120,7 @@ setup() {
   ssid="${ssid:-$SSID}"; pass="${pass:-$PASS}"; band="${band:-$BAND}"
   [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "пароль должен быть от 8 до 63 символов"
   case "$band" in auto|2|5) ;; *) die "диапазон: auto, 2 или 5";; esac
-  (umask 077; printf '%s\n%s\n%s\n%s\n' "$ssid" "$pass" "$band" "$MAX" > "$CONF")
+  SSID="$ssid"; PASS="$pass"; BAND="$band"; save
   echo "Сохранено. Применить: phone-switch restart"
 }
 
@@ -116,7 +131,8 @@ case "${1:-help}" in
   status) prepare; agent status; echo "uplink_mhz=$(upstream_freq)" ;;
   uplink) shift; prepare; uplink "$@" ;;
   setup) setup ;;
+  subnet) shift; subnet "$@" ;;
   password) load; echo "$PASS" ;;
   build) build ;;
-  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | setup | password | build" ;;
+  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | setup | subnet <адрес|auto> | password | build" ;;
 esac
