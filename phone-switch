@@ -80,6 +80,12 @@ uplink() {
   id="$(saved_id "$1")"
   if [ -n "$id" ]; then
     sh_ cmd wifi set-wifi-enabled enabled
+    # A stale scan list makes the phone skip the network, so refresh it before each attempt.
+    sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
+    echo "$id" | agent connect
+    (wait_uplink) && return
+    echo "Повторяю подключение…"
+    sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
     echo "$id" | agent connect
     wait_uplink; return
   fi
