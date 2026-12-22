@@ -164,7 +164,7 @@ final class Panel {
                     level = find(battery, "(?m)^  level: (\\d+)", -1);
                     temperature = find(battery, "(?m)^  temperature: (\\d+)", 0);
                 }
-                if (tick % 12 == 0) readHotspotFrequency();
+                if (tick % 12 == 0 || hotspotMhz == 0 && hotspotAddress() != null) readHotspotFrequency(); // unknown right after a start
                 Thread.sleep(5000);
             } catch (InterruptedException e) {
                 return;
