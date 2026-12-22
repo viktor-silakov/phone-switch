@@ -27,7 +27,12 @@ public final class PhoneSwitch {
     public static void main(String[] args) {
         int code;
         try {
-            code = run(args.length == 0 ? "status" : args[0]);
+            if (args.length > 1 && args[0].equals("bridge")) {
+                code = args.length > 3 ? Bridge.run(args[1], args[2], Integer.parseInt(args[3]))
+                        : Bridge.run(args[1], null, 0);
+            } else {
+                code = run(args.length == 0 ? "status" : args[0]);
+            }
         } catch (Throwable t) {
             Throwable c = t.getCause() != null ? t.getCause() : t;
             System.err.println("error=" + c);

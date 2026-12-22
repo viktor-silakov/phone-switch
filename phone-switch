@@ -16,7 +16,7 @@ build() {
   local jar out
   jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar | tail -1)"
   out="$(mktemp -d)"
-  javac -nowarn --release 17 -cp "$jar" -d "$out" "$ROOT/src/PhoneSwitch.java"
+  javac -nowarn --release 17 -cp "$jar" -d "$out" "$ROOT"/src/*.java
   mkdir -p "$ROOT/build"
   "$(ls -d "$SDK"/build-tools/*/d8 | tail -1)" --min-api 36 --lib "$jar" --output "$JAR" "$out"/*.class
   rm -rf "$out"
@@ -26,7 +26,7 @@ prepare() {
   [ -x "$ADB" ] || die "adb не найден: $ADB"
   [ "$("$ADB" -d get-state 2>/dev/null)" = device ] || die "телефон не виден по USB. Включите «Отладку по USB» и подтвердите доступ на экране."
   [ "$(sh_ getprop ro.build.version.sdk | tr -d '\r')" -ge 36 ] || die "нужен Android 16 или новее"
-  if [ ! -f "$JAR" ] || [ "$ROOT/src/PhoneSwitch.java" -nt "$JAR" ]; then build; fi
+  if [ ! -f "$JAR" ] || [ -n "$(find "$ROOT/src" -name '*.java' -newer "$JAR")" ]; then build; fi
   "$ADB" -d push "$JAR" "$REMOTE" >/dev/null 2>&1 || die "не удалось скопировать программу на телефон"
 }
 
@@ -60,6 +60,43 @@ start() {
   [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
 }
 
+# bridge                     SOCKS5 proxy on localhost:1080 to all hosts of the hotspot
+# bridge <host>:<port> [N]   localhost:N goes to one port of one host; host is an IP or a name from status
+bridge() {
+  local target="${1:-}" local_port="${2:-}" host="" port="" name pipe pid i
+  if [ -n "$target" ]; then
+    [[ "$target" =~ ^([A-Za-z0-9._-]+):([0-9]+)$ ]] || die "формат: phone-switch bridge <хост>:<порт> [локальный порт]"
+    host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
+    if [[ ! "$host" =~ ^[0-9.]+$ ]]; then
+      name="$host"
+      host="$(agent status | tr -d '\r' | awk -v n="$name" '$1=="client" && tolower($4)==tolower(n) {sub("/.*","",$3); print $3; exit}')"
+      [ -n "$host" ] || die "хост «${name}» не найден. Список: phone-switch status"
+    fi
+    local_port="${local_port:-$((port + 10000))}"
+  fi
+  local_port="${local_port:-1080}"
+  [[ "$local_port" =~ ^[0-9]+$ ]] && [ "$local_port" -ge 1024 ] && [ "$local_port" -le 65535 ] || die "локальный порт: от 1024 до 65535"
+  ! lsof -nP -iTCP:"$local_port" -sTCP:LISTEN >/dev/null 2>&1 || die "порт $local_port на этом компьютере занят, укажите другой"
+
+  name="phone-switch-$local_port"
+  pipe="$(mktemp -d)/stdin"; mkfifo "$pipe"; exec 9<>"$pipe" # an open stdin keeps the phone side alive
+  "$ADB" -d shell -T "CLASSPATH=$REMOTE app_process / PhoneSwitch bridge $name $host $port" <&9 >"$pipe.log" 2>&1 &
+  pid=$!
+  trap '"$ADB" -d forward --remove "tcp:'"$local_port"'" >/dev/null 2>&1; kill '"$pid"' 2>/dev/null; rm -rf "'"${pipe%/*}"'"' EXIT
+  trap 'exit 0' INT TERM
+  for i in $(seq 1 30); do
+    ! grep -q bridge=ready "$pipe.log" || break
+    kill -0 "$pid" 2>/dev/null || die "мост не запустился: $(tail -1 "$pipe.log")"
+    sleep 0.3
+  done
+  grep -q bridge=ready "$pipe.log" || die "мост не запустился за 9 секунд"
+  "$ADB" -d forward "tcp:$local_port" "localabstract:$name" >/dev/null
+  if [ -n "$host" ]; then echo "localhost:$local_port → $host:$port. Остановить: Ctrl+C"
+  else echo "SOCKS5-прокси к хостам точки: localhost:$local_port. Остановить: Ctrl+C"; fi
+  wait "$pid" || true
+  echo "Мост остановлен: связь с телефоном прервана."
+}
+
 saved_id() {
   sh_ cmd wifi list-networks | tr -d '\r' | SSID="$1" awk 'NR>1 {
     id=$1; name=$0; sub(/^ *[0-9]+ +/,"",name); sub(/  +[^ ].*$/,"",name)
@@ -78,7 +115,7 @@ wait_uplink() { # $1: the requested network; the phone may auto-join another sav
     sleep 2
   done
   code="${code:+ (код отказа $code)}"; i="$(uplink_ssid)"
-  die "телефон не подключился к «$1» за 20 секунд${code}${i:+. Сейчас он в другой сети: «$i»}"
+  die "телефон не подключился к «$1» за 20 секунд${code}${i:+. Сейчас он в другой сети: «${i}»}"
 }
 
 uplink() {
@@ -138,9 +175,10 @@ case "${1:-help}" in
   restart) prepare; agent stop; sleep 3; start ;;
   status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
   uplink) shift; prepare; uplink "$@" ;;
+  bridge) shift; prepare; bridge "$@" ;;
   setup) setup ;;
   subnet) shift; subnet "$@" ;;
   password) load; echo "$PASS" ;;
   build) build ;;
-  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | setup | subnet <адрес|auto> | password | build" ;;
+  *) echo "phone-switch start | stop | restart | status | uplink <сеть> | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
 esac
