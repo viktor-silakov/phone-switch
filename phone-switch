@@ -43,6 +43,9 @@ load() {
 
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
 
+# Android may widen the requested band, so report the frequency the hotspot really uses.
+ap_freq() { sh_ dumpsys wifi 2>/dev/null | sed -nE 's/.*SoftApInfo\{bandwidth= [0-9]+, frequency= ([0-9]+).*/\1/p' | tail -1; }
+
 start() {
   load
   local band="$BAND" freq
@@ -52,7 +55,8 @@ start() {
     if [ -n "$freq" ] && [ "$freq" -gt 4000 ]; then band=2; else band=5; fi
   fi
   printf '%s\n' "$SSID" "$PASS" "$band" "$MAX" "$ROUTER" | agent start
-  echo "Точка «${SSID}» включена, ${band} ГГц. Пароль: phone-switch password"
+  sleep 3
+  echo "Точка «${SSID}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
   [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
 }
 
@@ -132,7 +136,7 @@ case "${1:-help}" in
   start) prepare; start ;;
   stop) prepare; agent stop ;;
   restart) prepare; agent stop; sleep 3; start ;;
-  status) prepare; agent status; echo "uplink_mhz=$(upstream_freq)" ;;
+  status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
   uplink) shift; prepare; uplink "$@" ;;
   setup) setup ;;
   subnet) shift; subnet "$@" ;;
