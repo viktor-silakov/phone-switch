@@ -177,7 +177,7 @@ function show(s) {
   const seconds = before ? (last.at - before.at) / 1000 : 0;
   const rate = k => before && s[k] >= before[k] && seconds > 0 ? speed((s[k] - before[k]) / seconds) : '…';
   $('name').textContent = document.title = s.name;
-  facts('facts', [['Интернет', s.internet ? 'Работает' : 'Нет'], ['Источник Wi-Fi', s.uplink || 'Не подключён'], ['Адрес свитча', s.address],
+  facts('facts', [['Интернет', s.internet ? 'Работает' : 'Нет'], ['Источник', s.uplink || 'Не подключён'], ['Адрес свитча', s.address],
     ['Частота точки', ghz(s.hotspotMhz)], ['Скорость к хостам', rate('toHosts')], ['Скорость от хостов', rate('fromHosts')],
     ['Передано хостам и от них', size(s.toHosts) + ' и ' + size(s.fromHosts)],
     ['Телефон', (s.battery < 0 ? '' : 'заряд ' + s.battery + '%, ') + s.temperature + ' °C, работает ' + age(s.uptime)]]);

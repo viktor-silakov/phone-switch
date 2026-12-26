@@ -86,7 +86,7 @@ final class Bridge {
 
     /** The bridge must not become a way into the uplink network or the internet. */
     private static void requireHotspotHost(InetAddress a) throws IOException {
-        NetworkInterface ap = NetworkInterface.getByName("ap0");
+        NetworkInterface ap = PhoneSwitch.hotspot();
         if (ap == null) throw new IOException("the hotspot is off");
         if (a instanceof Inet4Address) {
             for (InterfaceAddress own : ap.getInterfaceAddresses()) {

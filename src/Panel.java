@@ -60,6 +60,7 @@ final class Panel {
     private final Deque<JSONObject> events = new ArrayDeque<>();
     private volatile Settings settings;
     private volatile boolean internet;
+    private static final String MOBILE = "Мобильная сеть";
     private volatile String uplink = "";
     private volatile int uplinkMhz, hotspotMhz, level = -1, temperature;
     private volatile long resumeAt;
@@ -108,7 +109,7 @@ final class Panel {
                     server.setSoTimeout(2000);
                     MdnsName mdns = null;
                     try {
-                        mdns = new MdnsName(NAME, NetworkInterface.getByName("ap0"), address);
+                        mdns = new MdnsName(NAME, NetworkInterface.getByInetAddress(address), address);
                     } catch (IOException e) {
                         System.err.println("mdns: " + e.getMessage()); // the panel still works by address
                     }
@@ -133,10 +134,8 @@ final class Panel {
     }
 
     private static Inet4Address hotspotAddress() {
-        try {
-            NetworkInterface ap = NetworkInterface.getByName("ap0");
-            if (ap != null) for (InetAddress a : Collections.list(ap.getInetAddresses())) if (a instanceof Inet4Address) return (Inet4Address) a;
-        } catch (IOException ignored) { }
+        NetworkInterface ap = PhoneSwitch.hotspot();
+        if (ap != null) for (InetAddress a : Collections.list(ap.getInetAddresses())) if (a instanceof Inet4Address) return (Inet4Address) a;
         return null;
     }
 
@@ -146,6 +145,7 @@ final class Panel {
         Map<String, String> known = new HashMap<>();
         Boolean hadInternet = null;
         String hadUplink = null;
+        int misses = 0;
         for (int tick = 0; ; tick++) {
             try {
                 Map<String, String> now = new HashMap<>();
@@ -155,8 +155,11 @@ final class Panel {
                 known = now;
                 if (tick % 3 == 0) {
                     readUplink();
-                    boolean ok = !uplink.isEmpty() && checkInternet();
-                    if (hadUplink != null && !hadUplink.equals(uplink)) event(uplink.isEmpty() ? "Источник Wi-Fi пропал" : "Источник Wi-Fi: " + uplink);
+                    boolean reached = checkInternet();
+                    misses = reached ? 0 : misses + 1;
+                    boolean ok = reached || internet && misses < 2; // a busy mobile link drops some connections
+                    if (ok && uplink.isEmpty()) uplink = MOBILE;
+                    if (hadUplink != null && !hadUplink.equals(uplink)) event(uplink.isEmpty() ? "Источник интернета пропал" : "Источник интернета: " + uplink);
                     if (hadInternet != null && hadInternet != ok) event(ok ? "Интернет появился" : "Интернет пропал");
                     hadUplink = uplink;
                     hadInternet = internet = ok;
@@ -177,8 +180,9 @@ final class Panel {
     private void readUplink() {
         String wifi = command("cmd", "wifi", "status");
         Matcher name = Pattern.compile("(?m)^Wifi is connected to \"(.*)\"$").matcher(wifi);
-        uplink = name.find() ? name.group(1) : "";
-        uplinkMhz = uplink.isEmpty() ? 0 : find(wifi, "Frequency: (\\d+)MHz", 0);
+        String wifiName = name.find() ? name.group(1) : "";
+        uplink = wifiName.isEmpty() && internet ? MOBILE : wifiName;
+        uplinkMhz = wifiName.isEmpty() ? 0 : find(wifi, "Frequency: (\\d+)MHz", 0);
     }
 
     private void readHotspotFrequency() {
@@ -513,9 +517,10 @@ final class Panel {
         }
         for (String mac : blocked) if (!present.contains(mac)) hosts.put(host(mac, "", "", true));
         long rx = 0, tx = 0;
+        NetworkInterface ap = PhoneSwitch.hotspot();
         for (String line : Files.readAllLines(new File("/proc/net/dev").toPath())) {
             String[] f = line.trim().split("[:\\s]+");
-            if (f[0].equals("ap0")) { rx = Long.parseLong(f[1]); tx = Long.parseLong(f[9]); }
+            if (ap != null && f[0].equals(ap.getName())) { rx = Long.parseLong(f[1]); tx = Long.parseLong(f[9]); }
         }
         JSONArray log = new JSONArray();
         synchronized (events) { for (Iterator<JSONObject> i = events.iterator(); i.hasNext(); ) log.put(i.next()); }
@@ -533,17 +538,29 @@ final class Panel {
 
     // ---------------------------------------------------------------- helpers
 
+    /** Several short attempts: a busy mobile link loses some of them. */
     private static boolean checkInternet() {
-        String host = "connectivitycheck.gstatic.com";
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(host, 80), 3000);
-            s.setSoTimeout(3000);
-            s.getOutputStream().write(("HEAD /generate_204 HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n").getBytes());
-            String line = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
-            return line != null && line.contains(" 204");
+        String host = "connectivitycheck.gstatic.com", problem = "no address";
+        try {
+            InetAddress[] all = InetAddress.getAllByName(host);
+            for (int i = 0; i < Math.max(3, all.length); i++) {
+                InetAddress address = all[i % all.length];
+                try (Socket s = new Socket()) {
+                    s.connect(new InetSocketAddress(address, 80), 4000);
+                    s.setSoTimeout(4000);
+                    s.getOutputStream().write(("HEAD /generate_204 HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n").getBytes());
+                    String line = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
+                    if (line != null && line.contains(" 204")) return true;
+                    problem = "unexpected answer";
+                } catch (IOException e) {
+                    problem = e.getMessage();
+                }
+            }
         } catch (IOException | RuntimeException e) {
-            return false;
+            problem = String.valueOf(e.getMessage());
         }
+        System.err.println("internet: " + problem);
+        return false;
     }
 
     private static int find(String text, String regex, int otherwise) {
@@ -551,7 +568,7 @@ final class Panel {
         return m.find() ? Integer.parseInt(m.group(1)) : otherwise;
     }
 
-    private static String command(String... argv) {
+    static String command(String... argv) {
         try {
             Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
             p.getOutputStream().close();

@@ -7,6 +7,7 @@ import android.os.Looper;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Proxy;
+import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -158,6 +159,31 @@ public final class PhoneSwitch {
             System.err.println("awake: " + (e.getCause() != null ? e.getCause() : e));
             return null;
         }
+    }
+
+    private static final Pattern TETHERED = Pattern.compile("(?m)^\\s*((?:ap|wlan|softap)\\w*) - TetheredState");
+    private static String hotspotName = "ap0";
+    private static long hotspotCheckedAt;
+
+    /** The hotspot's interface, or null when it is off. Phones name it differently: ap0, wlan2 and so on. */
+    static synchronized NetworkInterface hotspot() {
+        try {
+            NetworkInterface known = NetworkInterface.getByName(hotspotName);
+            long now = System.nanoTime() / 1_000_000;
+            if (hotspotCheckedAt != 0 && now - hotspotCheckedAt < 30_000 && hasIpv4(known)) return known;
+            Matcher m = TETHERED.matcher(Panel.command("dumpsys", "tethering"));
+            if (!m.find()) return null;
+            hotspotName = m.group(1);
+            hotspotCheckedAt = now;
+            known = NetworkInterface.getByName(hotspotName);
+            return hasIpv4(known) ? known : null;
+        } catch (java.net.SocketException e) {
+            return null;
+        }
+    }
+
+    private static boolean hasIpv4(NetworkInterface i) {
+        return i != null && java.util.Collections.list(i.getInetAddresses()).stream().anyMatch(a -> a instanceof java.net.Inet4Address);
     }
 
     static void stop(TetheringManager tm) throws Exception {

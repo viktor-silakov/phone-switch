@@ -179,6 +179,9 @@ upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1
 # Android may widen the requested band, so report the frequency the hotspot really uses.
 ap_freq() { sh_ dumpsys wifi 2>/dev/null | sed -nE 's/.*SoftApInfo\{bandwidth= [0-9]+, frequency= ([0-9]+).*/\1/p' | tail -1; }
 
+# The hotspot's interface: ap0, wlan2 and so on, depending on the phone.
+ap_if() { sh_ dumpsys tethering 2>/dev/null </dev/null | sed -nE 's/^ *((ap|wlan|softap)[a-z0-9_]*) - TetheredState.*/\1/p' | head -1; }
+
 start() {
   local freq five=0 ssid
   ssid="$(key ssid)"
@@ -246,7 +249,7 @@ get_tun2socks() {
 # A second network on this computer: only the hotspot subnet goes to the phone, the rest keeps its route.
 connect() {
   local addr net port=11080 bridge_pid root_pid log i
-  addr="$(sh_ ip -br -4 addr show ap0 2>/dev/null | tr -d '\r' | awk '{print $3}')"
+  addr="$(sh_ ip -br -4 addr show "$(ap_if)" 2>/dev/null | tr -d '\r' | awk '{print $3}')"
   [[ "$addr" == */24 ]] || die "точка выключена. Включить: phone-switch start"
   net="${addr%.*}.0/24"
   ! ifconfig | grep -qF "inet ${addr%.*}." || die "этот компьютер уже в подсети $net"
