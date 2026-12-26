@@ -194,7 +194,7 @@ public final class MainActivity extends Activity {
                 : busy ? "Точка перезапускается…" : running ? "Точка работает" : "Точка выключена");
         state.setTextColor(getColor(running && !busy ? R.color.good : R.color.muted));
         String uplink = s.getString("uplink");
-        detail.setText((s.getBoolean("internet") ? "Интернет есть" : "Интернета нет") + (uplink.isEmpty() ? ", телефон не подключён к Wi-Fi" : ", источник: " + uplink)
+        detail.setText((s.getBoolean("internet") ? "Интернет есть" : "Интернета нет") + (uplink.isEmpty() ? "" : ", источник: " + uplink)
                 + "\n" + (running && s.getInt("hotspotMhz") > 0 ? "Частота точки " + s.getInt("hotspotMhz") + " МГц, " : "") + "телефон " + s.getDouble("temperature") + " °C");
         enable(!busy || paused);
         restart.setEnabled(running && !busy);

@@ -157,7 +157,7 @@ final class Panel {
                     readUplink();
                     boolean reached = checkInternet();
                     misses = reached ? 0 : misses + 1;
-                    boolean ok = reached || internet && misses < 2; // a busy mobile link drops some connections
+                    boolean ok = reached || internet && misses < 3; // a busy mobile link drops some connections
                     if (ok && uplink.isEmpty()) uplink = MOBILE;
                     if (hadUplink != null && !hadUplink.equals(uplink)) event(uplink.isEmpty() ? "Источник интернета пропал" : "Источник интернета: " + uplink);
                     if (hadInternet != null && hadInternet != ok) event(ok ? "Интернет появился" : "Интернет пропал");
@@ -538,29 +538,33 @@ final class Panel {
 
     // ---------------------------------------------------------------- helpers
 
-    /** Several short attempts: a busy mobile link loses some of them. */
+    /** Attempts run together and wait through a few retries: a busy mobile link loses many new connections. */
     private static boolean checkInternet() {
-        String host = "connectivitycheck.gstatic.com", problem = "no address";
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(3);
         try {
-            InetAddress[] all = InetAddress.getAllByName(host);
-            for (int i = 0; i < Math.max(3, all.length); i++) {
-                InetAddress address = all[i % all.length];
-                try (Socket s = new Socket()) {
-                    s.connect(new InetSocketAddress(address, 80), 4000);
-                    s.setSoTimeout(4000);
-                    s.getOutputStream().write(("HEAD /generate_204 HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n").getBytes());
-                    String line = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
-                    if (line != null && line.contains(" 204")) return true;
-                    problem = "unexpected answer";
-                } catch (IOException e) {
-                    problem = e.getMessage();
-                }
-            }
-        } catch (IOException | RuntimeException e) {
-            problem = String.valueOf(e.getMessage());
+            java.util.List<java.util.concurrent.Callable<Boolean>> attempts = new java.util.ArrayList<>();
+            for (String host : new String[] {"connectivitycheck.gstatic.com", "www.google.com", "connectivitycheck.gstatic.com"}) attempts.add(() -> probe(host));
+            return pool.invokeAny(attempts, 12, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            System.err.println("internet: " + (e.getCause() != null ? e.getCause().getMessage() : "no answer in 12 s"));
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            pool.shutdownNow();
         }
-        System.err.println("internet: " + problem);
-        return false;
+    }
+
+    private static boolean probe(String host) throws IOException {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(host, 80), 9000);
+            s.setSoTimeout(9000);
+            s.getOutputStream().write(("HEAD /generate_204 HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n").getBytes());
+            String line = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
+            if (line == null || !line.contains(" 204")) throw new IOException("unexpected answer");
+            return true;
+        }
     }
 
     private static int find(String text, String regex, int otherwise) {

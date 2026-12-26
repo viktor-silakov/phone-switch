@@ -191,7 +191,9 @@ start() {
   sleep 3
   echo "Точка «${ssid}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
   [ "$(key panel)" != 1 ] || panel_start
-  [ -n "$freq" ] || echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"
+  [ -z "$freq" ] || return 0
+  if sh_ dumpsys tethering 2>/dev/null | grep 'Current upstream interface(s): \[[a-z]' >/dev/null; then echo "Интернет идёт через мобильную сеть телефона."
+  else echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"; fi
 }
 
 # bridge                     SOCKS5 proxy on localhost:1080 to all hosts of the hotspot

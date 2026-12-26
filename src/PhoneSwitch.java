@@ -51,6 +51,8 @@ public final class PhoneSwitch {
         switch (command) {
             case "start":
                 return start(tm, Settings.read(System.in), "1".equals(System.getenv("UPLINK_5GHZ"))) ? 0 : 1;
+            case "own": // the hotspot from the phone's own settings, as a way back
+                return start(tm, new TetheringManager.TetheringRequest.Builder(TetheringManager.TETHERING_WIFI).build()) ? 0 : 1;
             case "awake": { // self-check of the lock used by a pause
                 AutoCloseable lock = keepAwake();
                 if (lock == null) return 1;
@@ -130,7 +132,10 @@ public final class PhoneSwitch {
             // Android then serves DHCP to this single client address; other clients need a static IP.
             r.getClass().getMethod("setStaticIpv4Addresses", LinkAddress.class, LinkAddress.class).invoke(r, subnet[0], subnet[1]);
         }
-        TetheringManager.TetheringRequest request = r.build();
+        return start(tm, r.build());
+    }
+
+    private static boolean start(TetheringManager tm, TetheringManager.TetheringRequest request) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
         int[] result = {-1};
         tm.startTethering(request, DIRECT, new TetheringManager.StartTetheringCallback() {
