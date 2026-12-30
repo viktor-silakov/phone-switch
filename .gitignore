@@ -1,2 +1,9 @@
 build/
 LOCAL.md
+.DS_Store
+*.swp
+*.swo
+*~
+*.log
+.idea/
+.vscode/

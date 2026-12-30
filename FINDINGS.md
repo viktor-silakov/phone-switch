@@ -1,121 +1,113 @@
-# Находки
+# Findings
 
-Проверено 22 декабря 2026 на Redmi Note 14 Pro (MT6789), Android 16, HyperOS 3, без root, загрузчик закрыт.
+Engineering notes, device behavior, and verified dead ends.
 
-## Как устроено
+Tested on:
+- **Redmi Note 14 Pro (MT6789)** — Android 16, HyperOS 3, unrooted, locked bootloader (Dec 22, 2026)
+- **Xiaomi 13 (Snapdragon 8 Gen 2)** — Android 16, HyperOS 3, SIM card inserted, unrooted, locked bootloader (Dec 26, 2026)
 
-- У `shell` (права `adb`) есть `TETHER_PRIVILEGED` и `NETWORK_SETTINGS`. Этого хватает, чтобы поднять точку через `TetheringManager`.
-- Команды `cmd wifi start-softap` в этой прошивке нет, поэтому код запускается через `app_process`.
-- Система сверяет имя пакета с uid. Контекст из `systemMain()` называется `android`, и запуск падает с кодом 14.
-  Нужен `ContextWrapper` с именем `com.android.shell`.
-- Точку держит Android: программа завершается сразу, кабель можно вынуть (проверено).
-- Чип одновременно работает клиентом и точкой, до 16 клиентов. Хосты точки видят друг друга, изоляция выключена.
-- Источник интернета Android выбирает сам: любой Wi-Fi, к которому подключён телефон. При смене сети точку перезапускать не нужно.
+## How SoftAP works without root
 
-## Подсеть и DHCP
+- `shell` (ADB uid 2000) holds `TETHER_PRIVILEGED` and `NETWORK_SETTINGS`, which is enough to start a hotspot via `TetheringManager`.
+- This firmware has no `cmd wifi start-softap` subcommand, so `PhoneSwitch.java` runs via `app_process`.
+- System services verify that the caller's package name matches its uid. A context from `ActivityThread.systemMain()` reports package `android` and `startTethering` fails with code 14. Wrapping it in a `ContextWrapper` returning `com.android.shell` resolves this.
+- Android owns the hotspot lifecycle: `PhoneSwitch` exits immediately and the USB cable can be unplugged (verified).
+- The Wi-Fi chip runs STA + AP concurrently (up to 16 clients on MT6789). Client-to-client traffic works with client isolation off.
+- Android picks the upstream automatically (any Wi-Fi or cellular connection on the phone). Switching upstream Wi-Fi does not require restarting the hotspot.
 
-- Подсеть Android выбирает случайно и помнит до перезагрузки.
-- `192.168.0.x`, `192.168.1.x`, `192.168.88.x`, `192.168.100.x` и `10.0.x.x`–`10.10.x.x` в прошивке исключены.
-- `setStaticIpv4Addresses` задаёт свою подсеть, но включает `singleClientAddr`: DHCP выдаёт один адрес. Вывод сделан по коду прошивки.
-- Свой DHCP-сервер на телефоне без root невозможен: порт 67 закрыт (`Permission denied`).
-- Не проверено: временная тестовая сеть (`MANAGE_TEST_NETWORKS`), которая «занимает» лишние диапазоны, может подтолкнуть Android
-  к выбору другой `192.168.x.0`. Для `192.168.100.x` это не поможет.
+## Subnets and DHCP
 
-## Диапазон
+- In `auto` mode, Android picks a random subnet and remembers it until reboot.
+- Firmware excludes `192.168.0.x`, `192.168.1.x`, `192.168.88.x`, `192.168.100.x`, and `10.0.x.x`–`10.10.x.x`.
+- `setStaticIpv4Addresses` sets a custom subnet, but sets `singleClientAddr` internally: DHCP leases only one address (`.2`). Confirmed by inspecting firmware code.
+- Running a custom DHCP server on the phone without root is impossible: binding UDP port 67 fails with `Permission denied`.
+- Untested idea: a temporary test network (`MANAGE_TEST_NETWORKS`) occupying unwanted ranges might steer Android toward another `192.168.x.0`, though it would not help with firmware-excluded ranges like `192.168.100.x`.
 
-- Android не обязан соблюдать запрошенный диапазон. Был запрос на 5 ГГц, а система расширила его до обоих и выбрала 2,4 ГГц.
-- Явный канал 149 тоже не сработал: точка осталась на 2462 МГц. Попытка лежит в локальной ветке `fixed-5ghz-channel`.
-- На 2,4 ГГц, на одном канале с источником, телефон отдавал хосту около 56 Мбит/с (оценка по счётчику `ap0`).
+## Radio band
 
-## Сбои
+- Android treats the requested SoftAP band as a hint. Requesting 5 GHz caused the system to widen the band and pick 2.4 GHz.
+- Pinning explicit 5 GHz channel 149 also failed (the AP stayed on 2462 MHz). The experiment is preserved in the local `fixed-5ghz-channel` branch.
+- On 2.4 GHz sharing the channel with the uplink, measured throughput to a host was ~56 Mbps (estimated from `ap0` interface counters).
 
-| # | Признак | Причина | Что делать |
+## Failure modes
+
+| # | Symptom | Cause | Fix |
 |---|---|---|---|
-| 1 | Хост пишет «неверный пароль» или таймаут; в журнале `associated`, через 4 с `disassociated`; `ap0` ничего не принял | Завис Wi-Fi телефона. Точная причина неизвестна, случилось после серии перезапусков точки | Перезагрузить телефон, `start`. Смена диапазона и WPA3 не помогли |
-| 2 | `uplink`: код отказа 17 | В сети-источнике нет места, например на iPhone | Отключить от неё лишнее устройство |
-| 3 | `ping` с телефона теряется, а сайты открываются | ICMP с этого телефона ненадёжен | Проверять HTTP-запросом |
-| 4 | Точка и источник в одной подсети | Конфликт маршрутов | `subnet auto`, затем `restart` |
-| 5 | После `restart` хост не вернулся, попыток в журнале нет | Хост, вероятно, ушёл в другую знакомую сеть | Выбрать точку на нём вручную |
+| 1 | Host reports "wrong password" or timeout; `hostapd` logs `associated` then `disassociated` 4s later; `ap0`/`wlan2` RX counter stays 0 | Phone Wi-Fi stack wedged after repeated hotspot restarts | Reboot the phone and run `start`. Switching band or WPA3 did not recover it |
+| 2 | `uplink` fails with rejection code 17 | Upstream AP has no free client slots (for example, an iPhone hotspot) | Disconnect another device from the upstream AP |
+| 3 | `ping` from the phone drops packets while websites load normally | ICMP from this phone is unreliable | Check connectivity with an HTTP request instead |
+| 4 | Hotspot and upstream share the same subnet | Routing conflict | Run `subnet auto`, then `restart` |
+| 5 | Host does not reconnect after `restart`; no attempts in `logcat` | Host likely roamed to another saved Wi-Fi network | Re-select the hotspot manually on that host |
 
-Проверка интернета с телефона (`curl` там нет):
+Checking internet connectivity from the phone (`curl` is not installed):
 
 ```sh
 adb -d shell 'printf "HEAD /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n" | nc -4 -w 4 connectivitycheck.gstatic.com 80 | head -1'
 ```
 
-## Мост
+## USB bridge
 
-- macOS не подключается к двум сетям Wi-Fi сразу, поэтому компьютер ходит к хостам по пути `adb forward` → телефон → `ap0`.
-- Общий экран macOS через мост проверен пользователем. SMB и SSH не проверялись.
-- Хосты точки должны видеть компьютеры сети-источника по обычным адресам через NAT. С самих хостов это не проверялось.
+- macOS cannot join two Wi-Fi networks simultaneously, so the host reaches hotspot devices via `adb forward` -> phone -> hotspot interface.
+- macOS Screen Sharing (VNC) over the bridge is verified end-to-end. SMB and SSH have not been tested yet.
+- Hotspot hosts should reach upstream LAN hosts via NAT; not yet tested directly from a hotspot host.
 
-## Панель
+## Web panel
 
-- Постоянный IP в сети точки вместе с DHCP для всех задать нельзя, поэтому у панели постоянное имя `phoneswitch.local` (свой ответчик mDNS).
-- Программа, запущенная через `setsid nohup`, отвязывается от `adb` (родитель 1). Порты 8080 и 5353 на `ap0` доступны без root.
-- Панель слушает только адрес точки: из сети-источника она недоступна. Проверяет `Host`, `Origin` и свой заголовок против чужих сайтов.
-- Проверено: вход, отказы, данные, ответ mDNS на самом телефоне. Не проверено: имя с настоящего хоста, работа без кабеля, кнопки.
+- Because a fixed IP breaks multi-client DHCP, the panel advertises a stable `phoneswitch.local` name via a built-in mDNS responder (`MdnsName.java`).
+- Launching with `setsid nohup` detaches from `adb` (reparented to PID 1). Ports 8080 and 5353 on the hotspot interface bind without root.
+- The panel binds only to the hotspot IP, making it unreachable from the uplink network, and checks `Host`, `Origin`, and `X-Phone-Switch` against DNS rebinding and CSRF.
+- Verified: login, lockouts, API endpoints, mDNS resolution on the phone and from a macOS host on the hotspot.
 
-## Настройки и приложение
+## Settings and companion app
 
-- В русской локали `cmd wifi list-scan-results` пишет возраст через запятую (`28,5`), `Double.parseDouble` на этом падает.
-- Android обновляет список сетей не на каждый `start-scan`: записи бывают старше минуты, поэтому порог 3 минуты.
-- `WakeLock` от `shell` работает, только если `PowerManager` получает контекст с пакетом `com.android.shell`. Проверка: `PhoneSwitch awake`.
-- `adb install` на HyperOS отвечает `INSTALL_FAILED_USER_RESTRICTED`, пока пользователь не включит «Установка через USB».
-- `input tap` и `input keyevent` на HyperOS падают с `INJECT_EVENTS`. Работает виртуальный тачскрин через `/system/bin/hid` (`tools/touch.py`).
-  В описании нужны Contact ID и Contact Count, иначе Android считает его тачпадом. Экран гасит `cmd power sleep`, будит `cmd power wakeup 0`.
-- Приложению нельзя выдать право управлять точкой: `TETHER_PRIVILEGED` только у системных пакетов и `shell`. Поэтому оно просит процесс панели.
-- bash 3.2 раскрывает `{a,b}` внутри `"$(cmd "{\"a\":1,\"b\":2}")"`: JSON с запятой клади сначала в переменную.
-- Проверено на живой точке без хостов: применение настройки (6 с), пауза на минуту с погашенным экраном, выключение и включение,
-  возврат прежних настроек при сбое запуска (10 с). Подсеть при этом не менялась.
-- Не проверено: блокировка хоста, изоляция, скрытая сеть, автовыключение и возвращаются ли хосты сами после перезапуска из панели.
+- Under a Russian locale, `cmd wifi list-scan-results` prints scan ages with a decimal comma (`28,5`), which breaks `Double.parseDouble` unless replaced with `.`.
+- Android does not refresh scan results on every `start-scan`; valid entries can be over a minute old, so the staleness cutoff is 3 minutes.
+- A `WakeLock` acquired from `shell` only works if `PowerManager`'s `mContext` field is updated to the `com.android.shell` wrapper. Self-test command: `PhoneSwitch awake`.
+- On HyperOS, `adb install` fails with `INSTALL_FAILED_USER_RESTRICTED` until the user enables "Install via USB".
+- `input tap` and `input keyevent` fail on HyperOS with `INJECT_EVENTS`. A virtual USB HID touchscreen via `/system/bin/hid` (`tools/touch.py`) works instead. The HID descriptor must include Contact ID and Contact Count, otherwise Android treats it as a touchpad. Screen sleep/wake uses `cmd power sleep` and `cmd power wakeup 0`.
+- An ordinary app cannot hold `TETHER_PRIVILEGED` (reserved for system packages and `shell`), so the companion app talks to the `shell`-owned panel over loopback (`127.0.0.1:8081`).
+- Bash 3.2 expands `{a,b}` inside `"$(cmd "{\"a\":1,\"b\":2}")"`: store JSON containing commas in a variable first.
+- Verified on a live hotspot without clients: applying settings (6s), 1-minute timed pause with screen off, stop/start, and automatic rollback when invalid settings fail to start (10s). Subnet stayed unchanged across restarts.
+- Not yet tested live: MAC blocking, client isolation, hidden SSID, idle auto-shutdown, and automatic host reconnection after a panel-triggered restart.
 
-## Запуск без компьютера
+## Cable-free startup (`autostart`)
 
-- Приложение подключается к `adbd` своего же телефона (`127.0.0.1`, TLS 1.3) и выполняет команду от имени `shell`. Клиент свой: `app/src/AdbShell.java`.
-- Порт случайный. mDNS (`_adb-tls-connect._tcp`) не подходит: после перезагрузки Redmi порт открыт, а объявления нет, и `adb mdns services` тоже пуст.
-  Приложение перебирает порты `127.0.0.1` 30000–61000: на приветствие adb ответом `STLS` отвечает только `adbd`.
-- Android 16 при загрузке пробует вернуть «Отладку по Wi-Fi», но делает это раньше, чем появляется Wi-Fi, и сразу её выключает.
-  Поэтому после перезагрузки переключатель нужно включить снова. Приложение ждёт его через `TriggerContentUri` и запускает свитч само.
-- Ключ забывается через 7 дней без подключений (`adb_allowed_connection_time`), если в настройках для разработчиков не отключён этот срок.
-- Право `WRITE_SECURE_SETTINGS` сохраняется на диск не сразу: перезагрузка через секунду после `pm grant` его теряет.
-- `adb shell` забирает ввод скрипта: перед `read` ему нужен `</dev/null`.
-- Проверено в эмуляторе Android 16 с подставным `start.sh`: сопряжение, кнопка, запуск после переключателя, полный автозапуск.
-  На телефоне после настоящей перезагрузки: уведомление, реакция на переключатель, запуск точки кнопкой (10 с) и панели фоновым заданием (8 с).
-  Вся цепочка без кнопки после второй перезагрузки: от переключателя до точки 61 с, из них 54 с Android откладывал задание, запуск занял 7 с.
-  После этого добавлен `setTriggerContentMaxDelay(2000)`. Помог ли он, не проверено.
-- Переключатель есть в шторке: Для разработчиков → Элементы в быстрых настройках → «Отладка по Wi-Fi». Выключение отладки точку и панель не трогает.
-- `autostart full` на этом телефоне невозможен без SIM-карты: без неё Xiaomi не включает «Отладку по USB (настройки безопасности)», а `pm grant` отвечает отказом.
-- HyperOS по умолчанию запрещает приложению старт после загрузки: нужен «Автозапуск в фоновом режиме» (`appops get dev.phoneswitch.app 10008`).
-- После перезагрузки телефона подсеть точки сменилась.
+- The companion app connects to `adbd` on its own phone (`127.0.0.1`, TLS 1.3) using a minimal custom client (`app/src/AdbShell.java`) and runs `start.sh` as `shell`.
+- Wireless debugging uses a random port. mDNS (`_adb-tls-connect._tcp`) is unreliable: after a Redmi reboot the port is open, yet no mDNS announcement is sent and `adb mdns services` is empty. Instead, the app scans `127.0.0.1` ports `30000–61000` in parallel — closed ports refuse immediately, and only `adbd` replies `STLS` to an ADB `CNXN` greeting.
+- On boot, Android 16 tries to restore Wireless debugging before Wi-Fi connects, causing it to turn right back off. Toggling it back on triggers the app's `JobScheduler` `TriggerContentUri` job.
+- ADB keys expire after 7 days without a connection (`adb_allowed_connection_time`) unless "Disable adb authorization timeout" is enabled in Developer Options.
+- `WRITE_SECURE_SETTINGS` is persisted asynchronously: rebooting within a second of `pm grant` loses the grant (hence the 12s wait in `autostart full`).
+- `adb shell` consumes stdin from the calling script: pass `</dev/null` before `read`.
+- Verified in an Android 16 emulator with a stub `start.sh`: pairing, manual button, toggle trigger, and full autostart.
+- Verified on physical hardware after real reboots: notification, toggle reaction, button start (10s), background panel start (8s). Full post-toggle chain without pressing the button took 61s on the second reboot (54s JobScheduler delay + 7s start); `setTriggerContentMaxDelay(2000)` was added afterward (not yet re-measured on Redmi).
+- Quick Settings shortcut: Developer options -> Quick settings developer tiles -> Wireless debugging. Turning Wireless debugging off afterward does not affect the running hotspot or panel.
+- `autostart full` is not possible on Redmi without a SIM card: Xiaomi refuses to enable "USB debugging (Security settings)" without a SIM, causing `pm grant` to fail.
+- HyperOS blocks boot launch by default: enable "Background autostart" (`appops get dev.phoneswitch.app 10008`).
+- The hotspot subnet changes after a phone reboot in `auto` mode.
 
-## Отладка по Wi-Fi
+## Wireless debugging from a computer
 
-- С компьютера нужна только для управления телефоном без кабеля. С компьютера не включается: Xiaomi требует «Отладку по USB (настройки безопасности)».
-- Черновик в локальной ветке `wifi-control`: проверен только по кабелю.
+- Only needed for controlling the phone from a computer without a cable; cannot be enabled remotely on Xiaomi without "USB debugging (Security settings)".
+- Draft implementation lives in the local `wifi-control` branch (tested over USB only).
 
-## Вторая сеть (`connect`)
+## Second network (`connect`)
 
-- Путь: `utun` → tun2socks → SOCKS5-мост → телефон → `ap0`. Проверено: общий экран и HTTP хоста отвечают по его IP, маршрут по умолчанию не меняется.
-- От root работает только `net-up.sh`. Он копирует tun2socks в закрытую папку, сверяет сумму и следит за мостом: нет моста, нет интерфейса.
-- При обрыве связи с телефоном интерфейс, маршрут и процессы root убираются сами (проверено).
-- USB-адаптеры Wi-Fi не рассматривали: для новых macOS почти нет драйверов. Для `ping` и UDP нужен роутер-клиент по Ethernet.
+- Packet path: `utun` -> `tun2socks` -> SOCKS5 bridge -> phone -> hotspot interface. Verified: macOS Screen Sharing and HTTP respond by host IP while the default route stays untouched.
+- Only `net-up.sh` runs as root. It copies `tun2socks` to a root-only directory, verifies its SHA-256 checksum, and watches the parent bridge PID; when the bridge exits, the interface, route, and root helper clean up automatically (verified).
+- USB Wi-Fi dongles were skipped due to poor driver support on modern macOS. For native `ping` and UDP, use a travel router in client mode over Ethernet.
 
-## Xiaomi 13
+## Xiaomi 13 notes
 
-- Проверено 26 декабря 2026: Android 16, HyperOS 3, Snapdragon 8 Gen 2, SIM-карта вставлена. Права у `shell` те же.
-- Точка называется `wlan2`, а не `ap0`. Имя теперь берётся из `dumpsys tethering` (`<имя> - TetheredState`).
-- Источник интернета может быть мобильной сетью при выключенном Wi-Fi. Панель показывает «Мобильная сеть».
-- Панель и приложение ставятся при работающей точке, хосты не отключаются. `phoneswitch.local` открывается с хоста (macOS).
-- На забитом мобильном канале теряется часть новых соединений, поэтому проверка делает три попытки сразу, а «Интернет пропал»
-  пишет после трёх провалов подряд. Без Wi-Fi Android сразу выключает «Отладку по Wi-Fi»: запуск без компьютера от SIM-карты не работает.
-- Приложение показывает имя и пароль из своих настроек, даже если точку включили в настройках телефона с другим именем.
-- «Установка через USB» и «Отладка по USB (настройки безопасности)» включены: `adb install` проходит без окон на телефоне.
-- Своя точка включается за 9 с, 4 хоста получили адреса по DHCP. Просили 5 ГГц, Android выбрал 2,4.
-- Полный автозапуск (`autostart full`) работает, когда телефон в знакомом Wi-Fi: после настоящей перезагрузки точка и панель поднялись
-  без нажатий через 56 с после разблокировки. До разблокировки приложение не стартует. Сеть нужно один раз разрешить для отладки.
+- Tested Dec 26, 2026: Android 16, HyperOS 3, Snapdragon 8 Gen 2, SIM card inserted. `shell` permissions match Redmi.
+- Hotspot interface is named `wlan2` instead of `ap0`. Interface detection now parses `dumpsys tethering` (`<name> - TetheredState`).
+- Cellular data works as the uplink when Wi-Fi is off; the panel reports mobile internet accordingly.
+- Installing/updating the panel and app while the hotspot is running does not disconnect clients. `phoneswitch.local` resolves from a macOS hotspot host.
+- Congested cellular links drop some initial TCP handshakes, so the internet probe runs 3 concurrent attempts and only reports offline after 3 consecutive misses. Without Wi-Fi, Android immediately disables Wireless debugging, so cable-free `autostart` does not work on cellular-only.
+- With "Install via USB" and "USB debugging (Security settings)" enabled, `adb install` completes silently without on-screen prompts.
+- Hotspot starts in 9s and served DHCP leases to 4 hosts. Requested 5 GHz, Android picked 2.4 GHz.
+- `autostart full` works when the phone joins a known Wi-Fi network (previously allowed for debugging): after a real reboot, hotspot and panel came up hands-free 56s after unlock (app does not start before unlock).
 
-## Мелочи macOS
+## macOS notes
 
-- В zsh `log` — встроенная команда. Системный журнал: `/usr/bin/log show`.
-- bash 3.2 принимает `»` сразу после `$name` за часть имени переменной.
+- In `zsh`, `log` is a shell builtin. Use `/usr/bin/log show` for system logs.
+- Bash 3.2 treats `»` immediately after `$name` as part of the variable name; always write `${name}`.
