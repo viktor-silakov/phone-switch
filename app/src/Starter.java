@@ -86,22 +86,22 @@ public final class Starter extends JobService {
 
     /** Blocks until the switch is up. */
     static synchronized void start(Context c) throws Problem {
-        if (!linked(c)) throw new Problem("Запуск без компьютера ещё не настроен. Один раз выполните на Mac: phone-switch autostart");
+        if (!linked(c)) throw new Problem("Cable-free startup is not set up yet. Run once over USB: phone-switch autostart");
         if (!debuggingOn(c) && canSwitch(c)) switchOn(c);
-        if (!debuggingOn(c)) throw new Problem("Нажмите «Отладка по Wi-Fi» в шторке или включите её в настройках для разработчиков, и свитч запустится сам.");
+        if (!debuggingOn(c)) throw new Problem("Enable Wireless debugging in Quick Settings or Developer options and the switch will start automatically.");
         int port = port();
         for (int i = 0; i < 5 && port == 0; i++) { // the switch turns on a moment before the port opens
             try { Thread.sleep(1000); } catch (InterruptedException e) { break; }
             port = port();
         }
-        if (port == 0) throw new Problem("«Отладка по Wi-Fi» включена, но не отвечает. Выключите и включите её снова.");
+        if (port == 0) throw new Problem("Wireless debugging is on, but did not answer. Toggle it off and back on.");
         try {
             String answer = AdbShell.run(port, key(c), cert(c), "sh /data/local/tmp/phone-switch/start.sh 2>&1");
             Log.i(TAG, "start: " + answer.trim());
-            if (!answer.contains("started=ok")) throw new Problem("Свитч не запустился: " + answer.trim());
+            if (!answer.contains("started=ok")) throw new Problem("Switch failed to start: " + answer.trim());
         } catch (IOException | GeneralSecurityException e) {
             Log.w(TAG, "start", e);
-            throw new Problem("Телефон не принял ключ приложения. Android забывает его через 7 дней без подключений. Подключите Mac и выполните: phone-switch autostart");
+            throw new Problem("Phone rejected the app key (Android revokes unused keys after 7 days). Re-run over USB: phone-switch autostart");
         }
     }
 
@@ -128,9 +128,9 @@ public final class Starter extends JobService {
 
     private void note(String message) {
         NotificationManager notes = getSystemService(NotificationManager.class);
-        notes.createNotificationChannel(new NotificationChannel(CHANNEL, "Запуск свитча", NotificationManager.IMPORTANCE_HIGH));
+        notes.createNotificationChannel(new NotificationChannel(CHANNEL, "Switch startup", NotificationManager.IMPORTANCE_HIGH));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        notes.notify(NOTE, new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.icon).setContentTitle("Свитч не запущен")
+        notes.notify(NOTE, new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.icon).setContentTitle("Switch not running")
                 .setContentText(message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(open).setAutoCancel(true).build());
     }
 }

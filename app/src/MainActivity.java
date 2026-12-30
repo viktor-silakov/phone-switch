@@ -82,38 +82,38 @@ public final class MainActivity extends Activity {
         TextView title = text("PhoneSwitch", 24, R.color.text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         page.addView(title);
-        page.addView(state = text("Связываюсь со свитчем…", 16, R.color.muted));
+        page.addView(state = text("Connecting to switch…", 16, R.color.muted));
         page.addView(detail = text("", 14, R.color.muted));
         LinearLayout actions = new LinearLayout(this);
-        actions.addView(power = button("Включить", true, v -> power()), weight());
-        actions.addView(restart = button("Перезапустить", false, v -> confirm("Перезапустить точку?",
-                "Все хосты потеряют связь примерно на 15 секунд.", () -> send("/restart", new JSONObject()))), weight());
+        actions.addView(power = button("Start", true, v -> power()), weight());
+        actions.addView(restart = button("Restart", false, v -> confirm("Restart hotspot?",
+                "All hosts will lose connectivity for about 15 seconds.", () -> send("/restart", new JSONObject()))), weight());
         page.addView(actions, top(16));
 
         LinearLayout outer = page;
         outer.addView(data = column());
         page = data;
-        heading("Подключение к Wi-Fi");
+        heading("Join Wi-Fi");
         qr = new ImageView(this);
-        qr.setContentDescription("QR-код для подключения к Wi-Fi");
+        qr.setContentDescription("Wi-Fi QR code");
         LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(dp(256), dp(256));
         q.gravity = Gravity.CENTER_HORIZONTAL;
         page.addView(qr, q);
-        TextView hint = text("Наведите камеру другого телефона на код", 14, R.color.muted);
+        TextView hint = text("Scan with another device's camera", 14, R.color.muted);
         hint.setGravity(Gravity.CENTER);
         page.addView(hint, top(8));
         page.addView(networkBox = box(), top(12));
 
-        heading("Панель управления в браузере");
+        heading("Web control panel");
         page.addView(panelBox = box());
 
-        hostTitle = heading("Хосты");
+        hostTitle = heading("Hosts");
         page.addView(hostBox = box());
 
-        page.addView(settingsButton = button("Настройки точки", false, v -> editSettings()), top(24));
+        page.addView(settingsButton = button("Hotspot settings", false, v -> editSettings()), top(24));
         data.setVisibility(View.GONE);
         page = outer;
-        page.addView(button("Выбрать Wi-Fi с интернетом", false, v -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))), top(8));
+        page.addView(button("Choose uplink Wi-Fi", false, v -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))), top(8));
         enable(false);
         if (Starter.linked(this)) requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, 0); // asks once
     }
@@ -134,15 +134,15 @@ public final class MainActivity extends Activity {
             } catch (Refused e) {
                 problem = e.getMessage();
             } catch (IOException | JSONException e) {
-                problem = !Starter.linked(this) ? "Программа свитча не запущена. Так бывает после перезагрузки телефона: подключите его кабелем к Mac и выполните phone-switch start."
-                        : Starter.debuggingOn(this) || Starter.canSwitch(this) ? "Программа свитча не запущена. Нажмите «Запустить»."
-                        : "Программа свитча не запущена. Нажмите «Запустить» и включите «Отладку по Wi-Fi»: без неё Android не даёт управлять точкой.";
+                problem = !Starter.linked(this) ? "Switch daemon is not running. After a reboot, connect via USB and run: phone-switch start"
+                        : Starter.debuggingOn(this) || Starter.canSwitch(this) ? "Switch daemon is not running. Tap Start."
+                        : "Switch daemon is not running. Tap Start and enable Wireless debugging so Android allows hotspot control.";
             }
             JSONObject st = s, ac = a;
             String p = problem;
             ui.post(() -> {
                 if (!visible || id != session) return;
-                try { if (p != null) offline(p); else show(st, ac); } catch (JSONException e) { offline("Программа свитча и приложение разных версий."); }
+                try { if (p != null) offline(p); else show(st, ac); } catch (JSONException e) { offline("Switch daemon and app versions do not match."); }
                 ui.postDelayed(() -> poll(id), 3000);
             });
         });
@@ -152,26 +152,26 @@ public final class MainActivity extends Activity {
         status = null;
         if (starting) return;
         data.setVisibility(View.GONE);
-        state.setText("Свитч недоступен");
+        state.setText("Switch unreachable");
         state.setTextColor(getColor(R.color.bad));
         detail.setText(problem);
         enable(false);
-        power.setText("Запустить");
+        power.setText("Start");
         power.setEnabled(Starter.linked(this));
     }
 
     /** The switch program is not running: start it through wireless debugging, or open the setting for it. */
     private void launch() {
         if (!Starter.debuggingOn(this) && !Starter.canSwitch(this)) {
-            new AlertDialog.Builder(this).setTitle("Включите «Отладку по Wi-Fi»")
-                    .setMessage("Она в настройках для разработчиков. Включите её, затем вернитесь сюда и нажмите «Запустить».").setNegativeButton("Отмена", null)
-                    .setPositiveButton("Открыть настройки", (d, i) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))).show();
+            new AlertDialog.Builder(this).setTitle("Enable Wireless debugging")
+                    .setMessage("Open Developer options, enable Wireless debugging, then return here and tap Start.").setNegativeButton("Cancel", null)
+                    .setPositiveButton("Open settings", (d, i) -> startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))).show();
             return;
         }
         starting = true;
-        state.setText("Запускаю свитч…");
+        state.setText("Starting switch…");
         state.setTextColor(getColor(R.color.muted));
-        detail.setText("Обычно до 20 секунд, без Wi-Fi до минуты.");
+        detail.setText("Usually takes up to 20 seconds (up to a minute without Wi-Fi).");
         enable(false);
         new Thread(() -> {
             String problem = null;
@@ -190,16 +190,16 @@ public final class MainActivity extends Activity {
         boolean running = s.getBoolean("running"), busy = s.getBoolean("busy");
         long resume = s.getLong("resumeAt");
         boolean paused = resume > 1;
-        state.setText(paused ? "Точка на паузе до " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(new java.util.Date(resume))
-                : busy ? "Точка перезапускается…" : running ? "Точка работает" : "Точка выключена");
+        state.setText(paused ? "Hotspot paused until " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(new java.util.Date(resume))
+                : busy ? "Hotspot restarting…" : running ? "Hotspot running" : "Hotspot stopped");
         state.setTextColor(getColor(running && !busy ? R.color.good : R.color.muted));
         String uplink = s.getString("uplink");
-        detail.setText((s.getBoolean("internet") ? "Интернет есть" : "Интернета нет") + (uplink.isEmpty() ? "" : ", источник: " + uplink)
-                + "\n" + (running && s.getInt("hotspotMhz") > 0 ? "Частота точки " + s.getInt("hotspotMhz") + " МГц, " : "") + "телефон " + s.getDouble("temperature") + " °C");
+        detail.setText((s.getBoolean("internet") ? "Internet online" : "No internet") + (uplink.isEmpty() ? "" : ", uplink: " + uplink)
+                + "\n" + (running && s.getInt("hotspotMhz") > 0 ? "Hotspot " + s.getInt("hotspotMhz") + " MHz, " : "") + "phone " + s.getDouble("temperature") + " °C");
         enable(!busy || paused);
         restart.setEnabled(running && !busy);
         settingsButton.setEnabled(!busy);
-        power.setText(running && !busy ? "Выключить" : "Включить");
+        power.setText(running && !busy ? "Stop" : "Start");
 
         settings = access.getJSONObject("settings");
         panelPassword = access.getString("panelPassword");
@@ -208,14 +208,14 @@ public final class MainActivity extends Activity {
             shownAccess = key;
             drawQr(access.getJSONArray("rows"));
             networkBox.removeAllViews();
-            row(networkBox, "Имя сети", settings.getString("ssid"), false);
-            row(networkBox, "Пароль Wi-Fi", settings.getString("password"), true);
-            row(networkBox, "Адрес свитча", address.isEmpty() ? "появится, когда точка включится" : address, false);
+            row(networkBox, "Network name (SSID)", settings.getString("ssid"), false);
+            row(networkBox, "Wi-Fi password", settings.getString("password"), true);
+            row(networkBox, "Router IP", address.isEmpty() ? "appears when hotspot starts" : address, false);
             panelBox.removeAllViews();
-            row(panelBox, "Адрес", "http://phoneswitch.local:8080", false);
-            if (!address.isEmpty()) row(panelBox, "Если имя не открывается", "http://" + address + ":8080", false);
-            row(panelBox, "Имя пользователя", "admin", false);
-            row(panelBox, "Пароль панели", panelPassword, true);
+            row(panelBox, "Address", "http://phoneswitch.local:8080", false);
+            if (!address.isEmpty()) row(panelBox, "Fallback IP", "http://" + address + ":8080", false);
+            row(panelBox, "Username", "admin", false);
+            row(panelBox, "Panel password", panelPassword, true);
         }
         JSONArray hosts = s.getJSONArray("hosts");
         if (!hosts.toString().equals(shownHosts)) {
@@ -225,19 +225,22 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < hosts.length(); i++) {
                 JSONObject h = hosts.getJSONObject(i);
                 if (!h.getBoolean("blocked")) connected++;
-                String name = nameOf(h), ip = h.getString("ip");
-                View v = row(hostBox, h.getBoolean("blocked") ? "Заблокирован" : ip.isEmpty() ? "адрес задан вручную" : ip, name, false);
-                v.setContentDescription(name + ", действия");
+                String name = nameOf(h), ip = h.getString("ip"), mdns = h.optString("mdns");
+                String meta = h.getBoolean("blocked") ? "Blocked"
+                        : ip.isEmpty() ? "static IP"
+                        : mdns.isEmpty() ? ip : ip + " · " + mdns;
+                View v = row(hostBox, meta, name, false);
+                v.setContentDescription(name + ", actions");
                 v.setOnClickListener(x -> hostMenu(h));
             }
-            if (hosts.length() == 0) hostBox.addView(padded(text("Пока никто не подключён", 16, R.color.muted)));
-            hostTitle.setText("Хосты: " + connected);
+            if (hosts.length() == 0) hostBox.addView(padded(text("No clients connected", 16, R.color.muted)));
+            hostTitle.setText("Hosts: " + connected);
         }
     }
 
     private static String nameOf(JSONObject h) {
         for (String k : new String[] {"label", "name", "mac"}) if (!h.optString(k).isEmpty()) return h.optString(k);
-        return "Без имени";
+        return "Unnamed";
     }
 
     private void drawQr(JSONArray rows) throws JSONException {
@@ -257,29 +260,29 @@ public final class MainActivity extends Activity {
     private void power() {
         if (status == null) { launch(); return; }
         if (!status.optBoolean("running") || status.optBoolean("busy")) { send("/start", new JSONObject()); return; }
-        String[] names = {"До ручного включения", "На 10 минут", "На 1 час", "На 8 часов"};
+        String[] names = {"Until started manually", "For 10 minutes", "For 1 hour", "For 8 hours"};
         int[] minutes = {0, 10, 60, 480};
-        new AlertDialog.Builder(this).setTitle("Выключить точку? Хосты потеряют связь")
-                .setItems(names, (d, i) -> send("/stop", object("minutes", minutes[i]))).setNegativeButton("Отмена", null).show();
+        new AlertDialog.Builder(this).setTitle("Stop hotspot? Hosts will lose connectivity")
+                .setItems(names, (d, i) -> send("/stop", object("minutes", minutes[i]))).setNegativeButton("Cancel", null).show();
     }
 
     private void hostMenu(JSONObject h) {
         boolean blocked = h.optBoolean("blocked");
         String mac = h.optString("mac"), ip = h.optString("ip");
-        String[] items = {"Переименовать", blocked ? "Разблокировать" : "Заблокировать", "Скопировать адрес", "Проверить связь"};
+        String[] items = {"Rename", blocked ? "Unblock" : "Block", "Copy IP", "Ping"};
         new AlertDialog.Builder(this).setTitle(nameOf(h)).setItems(ip.isEmpty() ? new String[] {items[0], items[1]} : items, (d, i) -> {
             if (i == 0) {
                 EditText e = new EditText(this);
                 e.setText(nameOf(h));
-                new AlertDialog.Builder(this).setTitle("Имя хоста").setView(framed(e)).setNegativeButton("Отмена", null)
-                        .setPositiveButton("Сохранить", (x, y) -> { JSONObject o = object("mac", mac); put(o, "name", e.getText().toString()); send("/host", o); }).show();
+                new AlertDialog.Builder(this).setTitle("Host label").setView(framed(e)).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Save", (x, y) -> { JSONObject o = object("mac", mac); put(o, "name", e.getText().toString()); send("/host", o); }).show();
             } else if (i == 1) {
-                confirm(items[1] + "?", "Точка перезапустится, все хосты потеряют связь примерно на 15 секунд.",
+                confirm(items[1] + "?", "The hotspot will restart and all hosts will drop for ~15 seconds.",
                         () -> { JSONObject o = object("mac", mac); put(o, "blocked", !blocked); send("/host", o); });
             } else if (i == 2) {
                 copy(ip, false);
             } else {
-                send("/ping", object("ip", ip), r -> tell(r.isNull("ms") ? "Не отвечает на ping. Возможно, его блокирует файрвол." : "Отвечает за " + r.getInt("ms") + " мс"));
+                send("/ping", object("ip", ip), r -> tell(r.isNull("ms") ? "No ping reply. A firewall may be blocking ICMP." : "Replied in " + r.getInt("ms") + " ms"));
             }
         }).show();
     }
@@ -287,22 +290,22 @@ public final class MainActivity extends Activity {
     private void editSettings() {
         if (settings == null) return;
         LinearLayout form = column();
-        EditText ssid = field(form, "Имя сети", "ssid", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        EditText password = field(form, "Пароль Wi-Fi, от 8 символов", "password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        EditText ssid = field(form, "Network name (SSID)", "ssid", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText password = field(form, "Wi-Fi password (8+ chars)", "password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         String[] bandKeys = {"auto", "2", "5"}, secKeys = {"wpa2", "mixed"};
-        Spinner band = choice(form, "Диапазон (Android может выбрать другой)", new String[] {"Автоматически", "2,4 ГГц", "5 ГГц"}, bandKeys, "band");
-        Spinner security = choice(form, "Защита", new String[] {"WPA2, подходит всем", "WPA2 и WPA3"}, secKeys, "security");
-        EditText max = field(form, "Сколько устройств пускать, 0–16 (0: сколько сможет телефон)", "max_clients", InputType.TYPE_CLASS_NUMBER);
-        EditText idle = field(form, "Выключать без хостов через, минут (0: никогда)", "idle_minutes", InputType.TYPE_CLASS_NUMBER);
-        CheckBox hidden = check(form, "Скрыть имя сети", "hidden"), isolation = check(form, "Не давать хостам видеть друг друга", "isolation");
+        Spinner band = choice(form, "Band (Android may widen)", new String[] {"Automatic", "2.4 GHz", "5 GHz"}, bandKeys, "band");
+        Spinner security = choice(form, "Security", new String[] {"WPA2 (broadest compatibility)", "WPA2 / WPA3"}, secKeys, "security");
+        EditText max = field(form, "Max clients, 0–16 (0: hardware limit)", "max_clients", InputType.TYPE_CLASS_NUMBER);
+        EditText idle = field(form, "Idle auto-shutdown, minutes (0: never)", "idle_minutes", InputType.TYPE_CLASS_NUMBER);
+        CheckBox hidden = check(form, "Hide SSID", "hidden"), isolation = check(form, "Client isolation", "isolation");
         ScrollView scroll = new ScrollView(this);
         scroll.addView(framed(form));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Настройки точки").setView(scroll)
-                .setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Hotspot settings").setView(scroll)
+                .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
         dialog.show();
         // Set here, so that a refused value keeps the form open.
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> confirm("Перезапустить точку?",
-                "Хосты потеряют связь примерно на 15 секунд. Если изменилось имя или пароль, им придётся подключиться заново.", () -> {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> confirm("Restart hotspot?",
+                "Hosts will drop for ~15 seconds. If SSID or password changed, devices will need to reconnect.", () -> {
                     JSONObject o = object("ssid", ssid.getText().toString().trim());
                     put(o, "password", password.getText().toString());
                     put(o, "band", bandKeys[band.getSelectedItemPosition()]);
@@ -311,7 +314,7 @@ public final class MainActivity extends Activity {
                     put(o, "idle_minutes", idle.getText().toString());
                     put(o, "hidden", hidden.isChecked() ? "1" : "0");
                     put(o, "isolation", isolation.isChecked() ? "1" : "0");
-                    send("/settings", o, r -> { dialog.dismiss(); if (!r.getBoolean("restart")) tell("Изменений нет."); });
+                    send("/settings", o, r -> { dialog.dismiss(); if (!r.getBoolean("restart")) tell("No changes."); });
                 }));
     }
 
@@ -321,16 +324,16 @@ public final class MainActivity extends Activity {
         network.execute(() -> {
             try {
                 JSONObject r = call(path, body);
-                ui.post(() -> { try { done.run(r); } catch (JSONException e) { tell("Неожиданный ответ свитча."); } });
+                ui.post(() -> { try { done.run(r); } catch (JSONException e) { tell("Unexpected response from switch."); } });
             } catch (IOException | JSONException e) {
-                ui.post(() -> tell(e instanceof Refused ? e.getMessage() : "Нет связи с программой свитча."));
+                ui.post(() -> tell(e instanceof Refused ? e.getMessage() : "Cannot reach switch daemon."));
             }
         });
     }
 
     private JSONObject call(String path, JSONObject body) throws IOException, JSONException {
         File token = new File(getFilesDir(), "token");
-        if (!token.exists()) throw new Refused("Приложение не связано со свитчем. Выполните на Mac: phone-switch app");
+        if (!token.exists()) throw new Refused("App is not linked to the switch. Run on your computer: phone-switch app");
         HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:8081" + path).openConnection(java.net.Proxy.NO_PROXY);
         try {
             c.setConnectTimeout(2000);
@@ -343,7 +346,7 @@ public final class MainActivity extends Activity {
             boolean ok = c.getResponseCode() == 200;
             try (InputStream in = ok ? c.getInputStream() : c.getErrorStream()) {
                 JSONObject r = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                if (!ok) throw new Refused(r.optString("error", "Свитч отказал"));
+                if (!ok) throw new Refused(r.optString("error", "Request rejected"));
                 return r;
             }
         } finally {
@@ -356,9 +359,9 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- views
 
-    private void tell(String message) { if (visible) new AlertDialog.Builder(this).setMessage(message).setPositiveButton("Понятно", null).show(); }
+    private void tell(String message) { if (visible) new AlertDialog.Builder(this).setMessage(message).setPositiveButton("OK", null).show(); }
     private void confirm(String title, String message, Runnable yes) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("Отмена", null).setPositiveButton("Да", (d, i) -> yes.run()).show();
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("Cancel", null).setPositiveButton("Yes", (d, i) -> yes.run()).show();
     }
 
     private void copy(String value, boolean secret) {
@@ -378,12 +381,12 @@ public final class MainActivity extends Activity {
         words.addView(v);
         r.addView(words, weight());
         if (secret) {
-            Button b = button("Показать", false, null);
-            b.setOnClickListener(x -> { boolean hide = b.getText().equals("Скрыть"); v.setText(hide ? "••••••••" : value); b.setText(hide ? "Показать" : "Скрыть"); });
+            Button b = button("Show", false, null);
+            b.setOnClickListener(x -> { boolean hide = b.getText().equals("Hide"); v.setText(hide ? "••••••••" : value); b.setText(hide ? "Show" : "Hide"); });
             r.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         }
         r.setOnClickListener(x -> copy(value, secret));
-        r.setContentDescription(label + (secret ? "" : ": " + value) + ". Нажмите, чтобы скопировать");
+        r.setContentDescription(label + (secret ? "" : ": " + value) + ". Tap to copy");
         if (box.getChildCount() > 0) {
             View line = new View(this);
             line.setBackgroundColor(getColor(R.color.line));

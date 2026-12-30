@@ -60,7 +60,7 @@ final class Panel {
     private final Deque<JSONObject> events = new ArrayDeque<>();
     private volatile Settings settings;
     private volatile boolean internet;
-    private static final String MOBILE = "Мобильная сеть";
+    private static final String MOBILE = "Mobile data";
     private volatile String uplink = "";
     private volatile int uplinkMhz, hotspotMhz, level = -1, temperature;
     private volatile long resumeAt;
@@ -77,7 +77,7 @@ final class Panel {
         this.page = page;
         this.settings = Settings.read(file);
         if (settings.get("panel_password").isEmpty()) throw new IllegalStateException("no panel password");
-        event("Панель запущена");
+        event("Panel started");
         Thread t = new Thread(this::monitor, "monitor");
         t.setDaemon(true);
         t.start();
@@ -109,7 +109,7 @@ final class Panel {
                     server.setSoTimeout(2000);
                     MdnsName mdns = null;
                     try {
-                        mdns = new MdnsName(NAME, NetworkInterface.getByInetAddress(address), address);
+                        mdns = new MdnsName(NAME, NetworkInterface.getByInetAddress(address), address, this::resolveMdnsHost);
                     } catch (IOException e) {
                         System.err.println("mdns: " + e.getMessage()); // the panel still works by address
                     }
@@ -133,6 +133,18 @@ final class Panel {
         }
     }
 
+    private Inet4Address resolveMdnsHost(String fqdn) {
+        if (!fqdn.endsWith(".local")) return null;
+        String ip = settings.resolveHost(fqdn, watch.clients());
+        if (ip == null) return null;
+        try {
+            InetAddress a = InetAddress.getByName(ip);
+            return a instanceof Inet4Address ? (Inet4Address) a : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private static Inet4Address hotspotAddress() {
         NetworkInterface ap = PhoneSwitch.hotspot();
         if (ap != null) for (InetAddress a : Collections.list(ap.getInetAddresses())) if (a instanceof Inet4Address) return (Inet4Address) a;
@@ -150,8 +162,8 @@ final class Panel {
             try {
                 Map<String, String> now = new HashMap<>();
                 for (String[] c : watch.clients()) now.put(c[0], label(c));
-                for (String mac : now.keySet()) if (!known.containsKey(mac)) event("Подключился: " + now.get(mac));
-                for (String mac : known.keySet()) if (!now.containsKey(mac)) event("Отключился: " + known.get(mac));
+                for (String mac : now.keySet()) if (!known.containsKey(mac)) event("Connected: " + now.get(mac));
+                for (String mac : known.keySet()) if (!now.containsKey(mac)) event("Disconnected: " + known.get(mac));
                 known = now;
                 if (tick % 3 == 0) {
                     readUplink();
@@ -159,8 +171,8 @@ final class Panel {
                     misses = reached ? 0 : misses + 1;
                     boolean ok = reached || internet && misses < 3; // a busy mobile link drops some connections
                     if (ok && uplink.isEmpty()) uplink = MOBILE;
-                    if (hadUplink != null && !hadUplink.equals(uplink)) event(uplink.isEmpty() ? "Источник интернета пропал" : "Источник интернета: " + uplink);
-                    if (hadInternet != null && hadInternet != ok) event(ok ? "Интернет появился" : "Интернет пропал");
+                    if (hadUplink != null && !hadUplink.equals(uplink)) event(uplink.isEmpty() ? "Uplink lost" : "Uplink: " + uplink);
+                    if (hadInternet != null && hadInternet != ok) event(ok ? "Internet online" : "Internet offline");
                     hadUplink = uplink;
                     hadInternet = internet = ok;
                     String battery = command("dumpsys", "battery");
@@ -235,7 +247,7 @@ final class Panel {
                 JSONObject body = new JSONObject();
                 if (app) {
                     String secret = settings.get("app_token");
-                    if (secret.isEmpty() || !same(headers.getOrDefault("authorization", ""), "Bearer " + secret)) throw new HttpError(401, "Приложение не связано со свитчем");
+                    if (secret.isEmpty() || !same(headers.getOrDefault("authorization", ""), "Bearer " + secret)) throw new HttpError(401, "App is not linked to the switch");
                     if (request[0].equals("POST")) body = readBody(in, headers.get("content-length"));
                     json(out, 200, route(request[0] + " " + request[1], body, ""));
                     return;
@@ -243,7 +255,7 @@ final class Panel {
                 if (request[0].equals("POST")) {
                     // Other sites cannot send this header, and browsers name them in Origin.
                     if (!headers.getOrDefault("x-phone-switch", "").equals("1")
-                            || !headers.getOrDefault("origin", "").toLowerCase(Locale.ROOT).equals("http://" + host)) throw new HttpError(403, "Запрос с чужого сайта");
+                            || !headers.getOrDefault("origin", "").toLowerCase(Locale.ROOT).equals("http://" + host)) throw new HttpError(403, "Cross-origin request rejected");
                     body = readBody(in, headers.get("content-length"));
                 }
                 String client = s.getInetAddress().getHostAddress(), token = cookie(headers.getOrDefault("cookie", ""));
@@ -253,7 +265,7 @@ final class Panel {
                     return;
                 }
                 Long until = sessions.get(token);
-                if (until == null || until < System.currentTimeMillis()) throw new HttpError(401, "Нужно войти");
+                if (until == null || until < System.currentTimeMillis()) throw new HttpError(401, "Sign in required");
                 if (request[1].equals("/logout")) sessions.remove(token);
                 json(out, 200, route(request[0] + " " + request[1], body, token));
             } catch (HttpError e) {
@@ -261,7 +273,7 @@ final class Panel {
             } catch (Settings.Invalid e) {
                 json(out, 422, new JSONObject().put("error", e.getMessage()).put("field", e.field));
             } catch (JSONException e) {
-                json(out, 400, new JSONObject().put("error", "Неверный запрос"));
+                json(out, 400, new JSONObject().put("error", "Invalid request"));
             }
         } catch (IOException | JSONException e) {
             // The browser went away.
@@ -276,7 +288,7 @@ final class Panel {
         long now = System.currentTimeMillis();
         synchronized (failures) {
             long[] f = failures.get(client);
-            if (f != null && f[1] > now) throw new HttpError(429, "Слишком много попыток. Подождите минуту");
+            if (f != null && f[1] > now) throw new HttpError(429, "Too many attempts. Wait a minute");
         }
         boolean ok = body.optString("user").trim().equalsIgnoreCase("admin") & same(body.optString("password"), settings.get("panel_password"));
         synchronized (failures) {
@@ -287,8 +299,8 @@ final class Panel {
                 if (++f[0] >= 5) { f[0] = 0; f[1] = now + LOCK_MS; }
             }
         }
-        event((ok ? "Вход в панель: " : "Неверный вход в панель: ") + client);
-        if (!ok) { Thread.sleep(700); throw new HttpError(403, "Неверное имя или пароль"); }
+        event((ok ? "Panel login: " : "Failed panel login: ") + client);
+        if (!ok) { Thread.sleep(700); throw new HttpError(403, "Invalid username or password"); }
         sessions.values().removeIf(t -> t < now);
         byte[] raw = new byte[24];
         new SecureRandom().nextBytes(raw);
@@ -315,7 +327,7 @@ final class Panel {
             case "GET /settings": return editable();
             case "GET /qr": return new JSONObject().put("rows", qr());
             case "GET /access": // everything the app shows; browsers never get the panel password
-                if (!token.isEmpty()) throw new HttpError(404, "Нет такой команды");
+                if (!token.isEmpty()) throw new HttpError(404, "Unknown endpoint");
                 return new JSONObject().put("settings", editable()).put("rows", qr()).put("panelPassword", settings.get("panel_password"));
             case "GET /networks": return networks();
             case "POST /logout": return ok;
@@ -328,7 +340,7 @@ final class Panel {
                     changed = true;
                 }
                 if (!changed) return ok.put("restart", false);
-                change("Новые настройки точки", next, 0);
+                change("Hotspot settings updated", next, 0);
                 return ok.put("restart", true);
             }
             case "POST /host": {
@@ -338,7 +350,7 @@ final class Panel {
                 boolean restart = body.has("blocked") && body.getBoolean("blocked") != settings.blocked().contains(mac);
                 if (restart) {
                     next.setBlocked(mac, body.getBoolean("blocked"));
-                    change((body.getBoolean("blocked") ? "Заблокирован: " : "Разблокирован: ") + mac, next, 0);
+                    change((body.getBoolean("blocked") ? "Blocked: " : "Unblocked: ") + mac, next, 0);
                 } else {
                     save(next);
                 }
@@ -346,7 +358,7 @@ final class Panel {
             }
             case "POST /ping": {
                 String ip = body.getString("ip");
-                if (!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) throw new HttpError(422, "Неверный адрес");
+                if (!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) throw new HttpError(422, "Invalid IP address");
                 Matcher m = Pattern.compile("= [\\d.]+/([\\d.]+)/").matcher(command("ping", "-c", "3", "-i", "0.3", "-W", "2", ip));
                 return ok.put("ms", m.find() ? Math.round(Double.parseDouble(m.group(1))) : JSONObject.NULL);
             }
@@ -355,17 +367,17 @@ final class Panel {
                 return ok;
             }
             case "POST /restart":
-                change("Перезапуск точки", settings, 0);
+                change("Hotspot restart requested", settings, 0);
                 return ok;
             case "POST /start":
                 if (resumeAt > 0) { resumeAt = 1; return ok; } // ends the pause
                 if (hotspotAddress() != null) return ok;
-                change("Включение точки", settings, 0);
+                change("Hotspot start requested", settings, 0);
                 return ok;
             case "POST /stop": {
                 int minutes = body.optInt("minutes", 0);
-                if (minutes < 0 || minutes > 1440) throw new HttpError(422, "От 0 до 1440 минут");
-                change(minutes == 0 ? "Точка выключена" : "Точка выключена на " + minutes + " мин", settings, minutes == 0 ? -1 : minutes);
+                if (minutes < 0 || minutes > 1440) throw new HttpError(422, "Must be between 0 and 1440 minutes");
+                change(minutes == 0 ? "Hotspot stopped" : "Hotspot paused for " + minutes + " min", settings, minutes == 0 ? -1 : minutes);
                 return ok;
             }
             case "POST /screen-off":
@@ -374,16 +386,16 @@ final class Panel {
             case "POST /panel-password": {
                 if (!same(body.getString("current"), settings.get("panel_password"))) {
                     Thread.sleep(700);
-                    throw new Settings.Invalid("current", "Текущий пароль неверный");
+                    throw new Settings.Invalid("current", "Current password is incorrect");
                 }
                 Settings next = new Settings(settings);
                 next.set("panel_password", body.getString("password"));
                 save(next);
                 sessions.keySet().removeIf(t -> !t.equals(token));
-                event("Пароль панели изменён");
+                event("Panel password changed");
                 return ok;
             }
-            default: throw new HttpError(404, "Нет такой команды");
+            default: throw new HttpError(404, "Unknown endpoint");
         }
     }
 
@@ -406,7 +418,7 @@ final class Panel {
 
     /** pauseMinutes: 0 restarts at once, more waits first, -1 leaves the hotspot off. */
     private void change(String reason, Settings next, int pauseMinutes) throws HttpError {
-        if (!busy.compareAndSet(false, true)) throw new HttpError(409, "Точка уже перезапускается");
+        if (!busy.compareAndSet(false, true)) throw new HttpError(409, "Hotspot is already restarting");
         event(reason);
         new Thread(() -> {
             AutoCloseable awake = null;
@@ -423,13 +435,13 @@ final class Panel {
                 if (startHotspot(next)) {
                     if (next != previous) save(next);
                 } else if (next != previous && startHotspot(previous)) {
-                    event("Точка не запустилась с новыми настройками, вернул прежние");
+                    event("Hotspot failed to start with new settings; rolled back");
                 } else {
-                    event("Точка не запустилась");
+                    event("Hotspot failed to start");
                 }
             } catch (Exception e) {
                 System.err.println("change: " + e);
-                event("Ошибка перезапуска точки");
+                event("Error restarting hotspot");
             } finally {
                 resumeAt = 0;
                 if (awake != null) try { awake.close(); } catch (Exception ignored) { }
@@ -493,18 +505,18 @@ final class Panel {
 
     private void joinUplink(JSONObject body) throws JSONException, HttpError {
         String ssid = body.getString("ssid"), password = body.optString("password"), security = body.optString("security", "wpa2");
-        if (ssid.isEmpty() || ssid.getBytes(StandardCharsets.UTF_8).length > 32) throw new HttpError(422, "Неверное имя сети");
-        if (!security.matches("open|owe|wpa2|wpa3")) throw new HttpError(422, "Такую защиту можно настроить только на самом телефоне");
+        if (ssid.isEmpty() || ssid.getBytes(StandardCharsets.UTF_8).length > 32) throw new HttpError(422, "Invalid network name");
+        if (!security.matches("open|owe|wpa2|wpa3")) throw new HttpError(422, "This security type must be configured on the phone");
         Integer id = password.isEmpty() ? saved().get(ssid) : null;
         if (id != null) {
-            try { PhoneSwitch.connect(id); } catch (Exception e) { throw new HttpError(500, "Телефон не принял команду"); }
+            try { PhoneSwitch.connect(id); } catch (Exception e) { throw new HttpError(500, "Phone rejected the connect command"); }
         } else if (security.equals("open") || security.equals("owe")) {
             command("cmd", "wifi", "connect-network", ssid, security);
         } else {
-            if (password.length() < 8 || password.length() > 63) throw new HttpError(422, "Пароль: от 8 до 63 символов");
+            if (password.length() < 8 || password.length() > 63) throw new HttpError(422, "Password must be 8 to 63 characters");
             command("cmd", "wifi", "connect-network", ssid, security, password);
         }
-        event("Подключаю телефон к сети: " + ssid);
+        event("Joining uplink network: " + ssid);
     }
 
     private JSONObject status(Inet4Address address) throws JSONException, IOException {
@@ -533,7 +545,11 @@ final class Panel {
     }
 
     private JSONObject host(String mac, String ip, String name, boolean blocked) throws JSONException {
-        return new JSONObject().put("mac", mac).put("ip", ip).put("name", name).put("label", settings.get("name." + mac)).put("blocked", blocked);
+        String label = settings.get("name." + mac);
+        String slug = Settings.normalizeHost(!label.isEmpty() ? label : name);
+        return new JSONObject().put("mac", mac).put("ip", ip).put("name", name).put("label", label)
+                .put("mdns", !ip.isEmpty() && !slug.isEmpty() && !slug.equals("phoneswitch") ? slug + ".local" : "")
+                .put("blocked", blocked);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -597,7 +613,7 @@ final class Panel {
 
     private static JSONObject readBody(InputStream in, String length) throws IOException, JSONException, HttpError {
         if (length == null || length.equals("0")) return new JSONObject();
-        if (!length.matches("[0-9]{1,5}") || Integer.parseInt(length) > MAX_BODY) throw new HttpError(413, "Слишком большой запрос");
+        if (!length.matches("[0-9]{1,5}") || Integer.parseInt(length) > MAX_BODY) throw new HttpError(413, "Request too large");
         byte[] b = new byte[Integer.parseInt(length)];
         new java.io.DataInputStream(in).readFully(b);
         return new JSONObject(new String(b, StandardCharsets.UTF_8));

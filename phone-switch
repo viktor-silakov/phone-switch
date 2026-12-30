@@ -2,33 +2,57 @@
 # Turns a USB-connected Android phone into a Wi-Fi switch/router. See README.md.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-ADB="${ADB:-$SDK/platform-tools/adb}"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+[ -d "$SDK" ] || [ ! -d "$HOME/Android/Sdk" ] || SDK="$HOME/Android/Sdk"
+if [ -n "${ADB:-}" ]; then :
+elif [ -x "$SDK/platform-tools/adb" ]; then ADB="$SDK/platform-tools/adb"
+elif command -v adb >/dev/null 2>&1; then ADB="$(command -v adb)"
+else ADB="$SDK/platform-tools/adb"
+fi
 CONF="${PHONE_SWITCH_CONFIG:-$HOME/.config/phone-switch/config}"
 JAR="$ROOT/build/phone-switch.jar"
 REMOTE=/data/local/tmp/phone-switch.jar
 REMOTE_DIR=/data/local/tmp/phone-switch # private to the shell user
 
-die() { echo "Ошибка: $*" >&2; exit 1; }
+die() { echo "Error: $*" >&2; exit 1; }
 sh_() { "$ADB" -d shell "$@"; }
 quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
+sha256() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else sha256sum "$1" | cut -d' ' -f1; fi
+}
+port_busy() {
+  if command -v lsof >/dev/null 2>&1; then lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then ss -ltn "sport = :$1" 2>/dev/null | grep -q LISTEN
+  else return 1; fi
+}
+
+has_sdk() {
+  command -v javac >/dev/null 2>&1 \
+    && ls -d "$SDK"/platforms/android-3[6-9]*/android.jar >/dev/null 2>&1 \
+    && ls -d "$SDK"/build-tools/*/d8 >/dev/null 2>&1
+}
 
 build() {
-  local jar out
-  jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar | tail -1)"
+  local jar d8 out
+  jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar 2>/dev/null | tail -1 || true)"
+  d8="$(ls -d "$SDK"/build-tools/*/d8 2>/dev/null | tail -1 || true)"
+  [ -n "$jar" ] && [ -n "$d8" ] || die "Android SDK (platforms/android-36+ and build-tools) not found in $SDK. Set ANDROID_HOME or place a prebuilt phone-switch.jar in build/."
   out="$(mktemp -d)"
   javac -nowarn --release 17 -cp "$jar" -d "$out" "$ROOT"/src/*.java
   mkdir -p "$ROOT/build"
-  "$(ls -d "$SDK"/build-tools/*/d8 | tail -1)" --min-api 36 --lib "$jar" --output "$JAR" "$out"/*.class
+  "$d8" --min-api 36 --lib "$jar" --output "$JAR" "$out"/*.class
   rm -rf "$out"
 }
 
 prepare() {
-  [ -x "$ADB" ] || die "adb не найден: $ADB"
-  [ "$("$ADB" -d get-state 2>/dev/null)" = device ] || die "телефон не виден по USB. Включите «Отладку по USB» и подтвердите доступ на экране."
-  [ "$(sh_ getprop ro.build.version.sdk | tr -d '\r')" -ge 36 ] || die "нужен Android 16 или новее"
-  if [ ! -f "$JAR" ] || [ -n "$(find "$ROOT/src" -name '*.java' -newer "$JAR")" ]; then build; fi
-  "$ADB" -d push "$JAR" "$REMOTE" >/dev/null 2>&1 || die "не удалось скопировать программу на телефон"
+  [ -x "$ADB" ] || die "adb not found: $ADB"
+  [ "$("$ADB" -d get-state 2>/dev/null)" = device ] || die "phone not detected over USB. Enable USB debugging and authorize this computer on the phone."
+  [ "$(sh_ getprop ro.build.version.sdk | tr -d '\r')" -ge 36 ] || die "Android 16 (API 36) or newer is required"
+  if [ ! -f "$JAR" ]; then build
+  elif [ -n "$(find "$ROOT/src" -name '*.java' -newer "$JAR" 2>/dev/null)" ] && has_sdk; then build; fi
+  "$ADB" -d push "$JAR" "$REMOTE" >/dev/null 2>&1 || die "failed to push phone-switch.jar to the phone"
 }
 
 agent() { sh_ "CLASSPATH=$REMOTE app_process / PhoneSwitch $1"; }
@@ -46,7 +70,7 @@ load() {
   mkdir -p "${CONF%/*}"
   if [ ! -f "$CONF" ]; then
     (umask 077; printf 'ssid=PhoneSwitch\npassword=%s\nband=auto\n' "$(openssl rand -hex 8)" > "$CONF")
-  elif ! grep -q '^ssid=' "$CONF"; then # the first format: five bare lines and a separate panel password
+  elif ! grep -q '^ssid=' "$CONF"; then # legacy format: five bare lines and a separate panel password
     local ssid pass band max router old="${CONF%/*}/panel"
     { read -r ssid; read -r pass; read -r band; read -r max; read -r router || true; } < "$CONF"
     (umask 077; printf 'ssid=%s\npassword=%s\nband=%s\nmax_clients=%s\nrouter=%s\n' "$ssid" "$pass" "$band" "$max" "${router:-auto}" > "$CONF.new")
@@ -57,10 +81,11 @@ load() {
 
 # Take the phone's copy when it is newer, for example after a change in the panel.
 pull() {
-  local remote
+  local remote local_ts
   load
   remote="$(sh_ "stat -c %Y $REMOTE_DIR/settings 2>/dev/null" | tr -d '\r' || true)"
-  [[ "$remote" =~ ^[0-9]+$ ]] && [ "$remote" -gt "$(stat -f %m "$CONF")" ] || return 0
+  local_ts="$(mtime "$CONF")"
+  [[ "$remote" =~ ^[0-9]+$ ]] && [[ "$local_ts" =~ ^[0-9]+$ ]] && [ "$remote" -gt "$local_ts" ] || return 0
   (umask 077; sh_ cat "$REMOTE_DIR/settings" | tr -d '\r' > "$CONF.new")
   if grep -q '^ssid=.' "$CONF.new" && grep -q '^password=.' "$CONF.new"; then mv "$CONF.new" "$CONF"; else rm -f "$CONF.new"; fi
 }
@@ -77,16 +102,16 @@ panel_start() {
   local i log="$REMOTE_DIR/panel.log"
   panel_stop
   sh_ "mkdir -p $REMOTE_DIR && chmod 700 $REMOTE_DIR"
-  "$ADB" -d push "$ROOT/src/panel.html" "$REMOTE_DIR/panel.html" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
-  "$ADB" -d push "$ROOT/src/start.sh" "$REMOTE_DIR/start.sh" >/dev/null 2>&1 || die "не удалось скопировать панель на телефон"
+  "$ADB" -d push "$ROOT/src/panel.html" "$REMOTE_DIR/panel.html" >/dev/null 2>&1 || die "failed to push panel.html to the phone"
+  "$ADB" -d push "$ROOT/src/start.sh" "$REMOTE_DIR/start.sh" >/dev/null 2>&1 || die "failed to push start.sh to the phone"
   sh_ "umask 077; cat > $REMOTE_DIR/settings" < "$CONF" # through stdin, so that passwords stay out of argv
   sh_ "CLASSPATH=$REMOTE setsid nohup app_process / --nice-name=phone-switch-panel PhoneSwitch panel $REMOTE_DIR >$log 2>&1 </dev/null &"
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-    ! sh_ cat "$log" | grep -q '^panel=' || { echo "Панель: http://phoneswitch.local:8080 или http://$(sh_ cat "$log" | tr -d '\r' | sed -n 's/^panel=//p' | tail -1)"; return; }
+    ! sh_ cat "$log" | grep -q '^panel=' || { echo "Panel: http://phoneswitch.local:8080 or http://$(sh_ cat "$log" | tr -d '\r' | sed -n 's/^panel=//p' | tail -1)"; return; }
     sleep 0.5
   done
-  [ -n "$(panel_pid)" ] || die "панель не запустилась: $(sh_ tail -1 "$log")"
-  echo "Панель запущена и появится вместе с точкой."
+  [ -n "$(panel_pid)" ] || die "panel failed to start: $(sh_ tail -1 "$log")"
+  echo "Panel started and will bind once the hotspot comes up."
 }
 
 panel() {
@@ -96,10 +121,10 @@ panel() {
       [ -n "$(key panel_password)" ] || put panel_password "$(openssl rand -hex 6)"
       [ -n "$(key app_token)" ] || put app_token "$(openssl rand -hex 24)"
       panel_start
-      echo "Имя: admin. Пароль: phone-switch panel password" ;;
-    off) panel_stop; put panel 0; echo "Панель выключена." ;;
+      echo "Username: admin. Password: phone-switch panel password" ;;
+    off) panel_stop; put panel 0; echo "Panel stopped." ;;
     password) key panel_password ;;
-    *) die "panel on, off или password" ;;
+    *) die "usage: phone-switch panel [on|off|password]" ;;
   esac
 }
 
@@ -109,7 +134,10 @@ APP_ID=dev.phoneswitch.app
 
 build_app() {
   local bt jar out
-  bt="$(ls -d "$SDK"/build-tools/* | tail -1)"; jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar | tail -1)"; out="$(mktemp -d)"
+  bt="$(ls -d "$SDK"/build-tools/* 2>/dev/null | tail -1 || true)"
+  jar="$(ls -d "$SDK"/platforms/android-3[6-9]*/android.jar 2>/dev/null | tail -1 || true)"
+  [ -n "$bt" ] && [ -n "$jar" ] || die "Android SDK (platforms/android-36+ and build-tools) not found in $SDK."
+  out="$(mktemp -d)"
   mkdir -p "$ROOT/build" "$out/classes"
   "$bt/aapt2" compile --dir "$ROOT/app/res" -o "$out/res.zip"
   "$bt/aapt2" link -I "$jar" --manifest "$ROOT/app/AndroidManifest.xml" --java "$out/gen" -o "$out/app.apk" "$out/res.zip"
@@ -127,19 +155,20 @@ build_app() {
 app_installed() { # exactly this build
   local path
   path="$(sh_ pm path "$APP_ID" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1)"
-  [ -n "$path" ] && [ "$(sh_ sha256sum "$path" | cut -d' ' -f1)" = "$(shasum -a 256 "$APK" | cut -d' ' -f1)" ]
+  [ -n "$path" ] && [ "$(sh_ sha256sum "$path" | cut -d' ' -f1)" = "$(sha256 "$APK")" ]
 }
 
 app() {
-  if [ ! -f "$APK" ] || [ -n "$(find "$ROOT/app" -type f -newer "$APK")" ]; then build_app; fi
+  if [ ! -f "$APK" ]; then build_app
+  elif [ -n "$(find "$ROOT/app" -type f -newer "$APK" 2>/dev/null)" ] && has_sdk; then build_app; fi
   if ! app_installed && ! "$ADB" -d install -r "$APK" >/dev/null 2>&1; then
-    "$ADB" -d push "$APK" /sdcard/Download/PhoneSwitch.apk >/dev/null 2>&1 || die "не удалось скопировать приложение на телефон"
-    die "телефон не разрешает установку с компьютера. Откройте на нём «Проводник» → Загрузки → PhoneSwitch.apk, установите и повторите phone-switch app"
+    "$ADB" -d push "$APK" /sdcard/Download/PhoneSwitch.apk >/dev/null 2>&1 || die "failed to copy PhoneSwitch.apk to the phone"
+    die "phone blocked USB installation. Open Files -> Downloads -> PhoneSwitch.apk, install it, then re-run: phone-switch app"
   fi
   panel on >/dev/null
   key app_token | to_app token
   sh_ "am start -n $APP_ID/.MainActivity" >/dev/null
-  echo "Приложение PhoneSwitch связано со свитчем и открыто на телефоне."
+  echo "PhoneSwitch app linked and launched on the phone."
 }
 
 to_app() { sh_ "run-as $APP_ID sh -c 'umask 077; mkdir -p files; cat > files/$1'"; } # through stdin, not argv
@@ -149,29 +178,29 @@ to_app() { sh_ "run-as $APP_ID sh -c 'umask 077; mkdir -p files; cat > files/$1'
 autostart() {
   if [ "${1:-}" = full ]; then
     sh_ pm grant "$APP_ID" android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1 </dev/null \
-      || die "телефон не разрешил. На Xiaomi на время включите «Отладка по USB (настройки безопасности)» и повторите, потом её можно выключить."
+      || die "phone refused WRITE_SECURE_SETTINGS. On Xiaomi, temporarily enable 'USB debugging (Security settings)', retry, then turn it off."
     sleep 12 # Android saves the grant with a delay; a reboot right now would lose it
-    echo "Готово: после перезагрузки телефона приложение само включит отладку по Wi-Fi и запустит свитч."
+    echo "Done: after a reboot and unlock, the app will enable wireless debugging and start the switch automatically."
     return
   fi
   local dir port code local_port=15038 server=15037 answer
-  sh_ "run-as $APP_ID true" >/dev/null 2>&1 </dev/null || die "сначала установите приложение: phone-switch app"
-  echo "На телефоне: Настройки → Для разработчиков → Отладка по Wi-Fi. Включите её и нажмите «Подключить устройство с помощью кода»."
-  read -rp "Порт (после двоеточия) и код с экрана, через пробел: " port code
-  [[ "$port" =~ ^[0-9]{2,5}$ && "$code" =~ ^[0-9]{6}$ ]] || die "нужны порт и код из шести цифр, например: 37123 482913"
+  sh_ "run-as $APP_ID true" >/dev/null 2>&1 </dev/null || die "install the companion app first: phone-switch app"
+  echo "On the phone: Settings -> Developer options -> Wireless debugging -> Pair device with pairing code."
+  read -rp "Port (after the colon) and 6-digit code, separated by a space: " port code
+  [[ "$port" =~ ^[0-9]{2,5}$ && "$code" =~ ^[0-9]{6}$ ]] || die "expected port and 6-digit code, e.g.: 37123 482913"
   dir="$(mktemp -d)"
   trap 'HOME="'"$dir"'" "$ADB" -P '"$server"' kill-server >/dev/null 2>&1; "$ADB" -d forward --remove tcp:'"$local_port"' >/dev/null 2>&1; rm -rf "'"$dir"'"' EXIT
   mkdir "$dir/.android"
   "$ADB" keygen "$dir/.android/adbkey" >/dev/null 2>&1
-  openssl req -x509 -new -key "$dir/.android/adbkey" -subj "/CN=phone-switch" -days 3650 -out "$dir/adb.crt" 2>/dev/null || die "openssl не создал сертификат"
+  openssl req -x509 -new -key "$dir/.android/adbkey" -subj "/CN=phone-switch" -days 3650 -out "$dir/adb.crt" 2>/dev/null || die "openssl failed to create certificate"
   "$ADB" -d forward "tcp:$local_port" "tcp:$port" >/dev/null
   # A separate adb server, so that the phone learns the app's key and not this computer's. It leaves the cable to the main one.
   export ADB_USB=0 ADB_EMU=0
   answer="$(HOME="$dir" "$ADB" -P "$server" pair "localhost:$local_port" "$code" 2>&1)" || true
-  [[ "$answer" == *"Successfully paired"* ]] || die "телефон не принял код. Откройте окно с кодом заново и повторите"
+  [[ "$answer" == *"Successfully paired"* ]] || die "phone rejected the pairing code. Re-open the pairing dialog and retry."
   to_app adb.key < "$dir/.android/adbkey"
   to_app adb.crt < "$dir/adb.crt"
-  echo "Готово: приложение может запускать свитч само."
+  echo "Done: the companion app can now start the switch without a computer."
 }
 
 upstream_freq() { sh_ cmd wifi status | sed -nE 's/.*Frequency: ([0-9]+)MHz.*/\1/p' | head -1; }
@@ -189,48 +218,53 @@ start() {
   [ -z "$freq" ] || [ "$freq" -lt 4000 ] || five=1
   sh_ "UPLINK_5GHZ=$five CLASSPATH=$REMOTE app_process / PhoneSwitch start" < "$CONF"
   sleep 3
-  echo "Точка «${ssid}» включена, частота $(ap_freq) МГц. Пароль: phone-switch password"
+  echo "Hotspot \"${ssid}\" started at $(ap_freq) MHz. Password: phone-switch password"
   [ "$(key panel)" != 1 ] || panel_start
   [ -z "$freq" ] || return 0
-  if sh_ dumpsys tethering 2>/dev/null | grep 'Current upstream interface(s): \[[a-z]' >/dev/null; then echo "Интернет идёт через мобильную сеть телефона."
-  else echo "Телефон не подключён к Wi-Fi: пока работает только локальная сеть. Подключить: phone-switch uplink <сеть>"; fi
+  if sh_ dumpsys tethering 2>/dev/null | grep 'Current upstream interface(s): \[[a-z]' >/dev/null; then echo "Internet uplink: mobile data."
+  else echo "Phone is not connected to Wi-Fi: local switch mode only. Join Wi-Fi: phone-switch uplink <SSID>"; fi
 }
 
-# bridge                     SOCKS5 proxy on localhost:1080 to all hosts of the hotspot
-# bridge <host>:<port> [N]   localhost:N goes to one port of one host; host is an IP or a name from status
+# dial <host> <port>         zero-sudo stdio TCP relay over "adb exec-out" (for SSH ProxyCommand)
+dial() {
+  local host="${1:-}" port="${2:-}"
+  [[ -n "$host" && "$port" =~ ^[0-9]+$ && "$port" -ge 1 && "$port" -le 65535 ]] \
+    || die "usage: phone-switch dial <host|name.ps|ip> <port>"
+  exec "$ADB" -d exec-out "CLASSPATH=$REMOTE app_process / PhoneSwitch dial $(quote "$host") $(quote "$port") $REMOTE_DIR/settings"
+}
+
+# bridge                     SOCKS5 proxy on localhost:1080 to all hosts of the hotspot (resolves .ps / .local labels)
+# bridge <host>:<port> [N]   localhost:N goes to one port of one host; host is an IP, label, or DHCP name
 bridge() {
-  local target="${1:-}" local_port="${2:-}" host="" port="" name pipe pid i
+  local target="${1:-}" local_port="${2:-}" host="" port="" name pipe pid i cmd
   if [ -n "$target" ]; then
-    [[ "$target" =~ ^([A-Za-z0-9._-]+):([0-9]+)$ ]] || die "формат: phone-switch bridge <хост>:<порт> [локальный порт]"
+    [[ "$target" =~ ^([A-Za-z0-9._-]+):([0-9]+)$ ]] || die "usage: phone-switch bridge <host>:<port> [local-port]"
     host="${BASH_REMATCH[1]}"; port="${BASH_REMATCH[2]}"
-    if [[ ! "$host" =~ ^[0-9.]+$ ]]; then
-      name="$host"
-      host="$(agent status | tr -d '\r' | awk -v n="$name" '$1=="client" && tolower($4)==tolower(n) {sub("/.*","",$3); print $3; exit}')"
-      [ -n "$host" ] || die "хост «${name}» не найден. Список: phone-switch status"
-    fi
     local_port="${local_port:-$((port + 10000))}"
   fi
   local_port="${local_port:-1080}"
-  [[ "$local_port" =~ ^[0-9]+$ ]] && [ "$local_port" -ge 1024 ] && [ "$local_port" -le 65535 ] || die "локальный порт: от 1024 до 65535"
-  ! lsof -nP -iTCP:"$local_port" -sTCP:LISTEN >/dev/null 2>&1 || die "порт $local_port на этом компьютере занят, укажите другой"
+  [[ "$local_port" =~ ^[0-9]+$ ]] && [ "$local_port" -ge 1024 ] && [ "$local_port" -le 65535 ] || die "local port must be between 1024 and 65535"
+  ! port_busy "$local_port" || die "local port $local_port is already in use; pass a different port"
 
   name="phone-switch-$local_port"
   pipe="$(mktemp -d)/stdin"; mkfifo "$pipe"; exec 9<>"$pipe" # an open stdin keeps the phone side alive
-  "$ADB" -d shell -T "CLASSPATH=$REMOTE app_process / PhoneSwitch bridge $name $host $port" <&9 >"$pipe.log" 2>&1 &
+  if [ -n "$host" ]; then cmd="CLASSPATH=$REMOTE app_process / PhoneSwitch bridge $name $REMOTE_DIR/settings $(quote "$host") $port"
+  else cmd="CLASSPATH=$REMOTE app_process / PhoneSwitch bridge $name $REMOTE_DIR/settings"; fi
+  "$ADB" -d shell -T "$cmd" <&9 >"$pipe.log" 2>&1 &
   pid=$!
   trap '"$ADB" -d forward --remove "tcp:'"$local_port"'" >/dev/null 2>&1; kill '"$pid"' 2>/dev/null; rm -rf "'"${pipe%/*}"'"' EXIT
   trap 'exit 0' INT TERM
   for i in $(seq 1 30); do
     ! grep -q bridge=ready "$pipe.log" || break
-    kill -0 "$pid" 2>/dev/null || die "мост не запустился: $(tail -1 "$pipe.log")"
+    kill -0 "$pid" 2>/dev/null || die "bridge failed to start: $(tail -1 "$pipe.log")"
     sleep 0.3
   done
-  grep -q bridge=ready "$pipe.log" || die "мост не запустился за 9 секунд"
+  grep -q bridge=ready "$pipe.log" || die "bridge did not start within 9 seconds"
   "$ADB" -d forward "tcp:$local_port" "localabstract:$name" >/dev/null
-  if [ -n "$host" ]; then echo "localhost:$local_port → $host:$port. Остановить: Ctrl+C"
-  else echo "SOCKS5-прокси к хостам точки: localhost:$local_port. Остановить: Ctrl+C"; fi
+  if [ -n "$host" ]; then echo "localhost:$local_port -> $host:$port. Press Ctrl+C to stop."
+  else echo "SOCKS5 proxy to hotspot hosts: localhost:$local_port. Press Ctrl+C to stop."; fi
   wait "$pid" || true
-  echo "Мост остановлен: связь с телефоном прервана."
+  echo "Bridge stopped: lost connection to phone."
 }
 
 T2S_URL=https://github.com/xjasonlyu/tun2socks/releases/download/v2.7.0/tun2socks-darwin-arm64.zip
@@ -239,11 +273,11 @@ T2S_BIN_SUM=1b7e27ddecb688bc2ec56f7d13f6a3f8aba09538918ae255566a290fab78f16b
 
 get_tun2socks() {
   local bin="$ROOT/build/tun2socks" dir
-  [ -x "$bin" ] && [ "$(shasum -a 256 "$bin" | cut -d' ' -f1)" = "$T2S_BIN_SUM" ] && return
-  [ "$(uname -sm)" = "Darwin arm64" ] || die "connect работает только на Mac с Apple Silicon"
+  [ -x "$bin" ] && [ "$(sha256 "$bin")" = "$T2S_BIN_SUM" ] && return
+  [ "$(uname -sm)" = "Darwin arm64" ] || die "connect is currently supported on Apple Silicon macOS only (use 'bridge' or 'dial' on Linux/Intel)"
   dir="$(mktemp -d)"
-  curl -fsSL -o "$dir/t.zip" "$T2S_URL" || die "не удалось скачать tun2socks"
-  [ "$(shasum -a 256 "$dir/t.zip" | cut -d' ' -f1)" = "$T2S_ZIP_SUM" ] || die "контрольная сумма tun2socks не совпала"
+  curl -fsSL -o "$dir/t.zip" "$T2S_URL" || die "failed to download tun2socks"
+  [ "$(sha256 "$dir/t.zip")" = "$T2S_ZIP_SUM" ] || die "tun2socks archive checksum mismatch"
   unzip -q "$dir/t.zip" -d "$dir/x"
   mv "$dir/x/tun2socks-darwin-arm64" "$bin"; chmod +x "$bin"; rm -rf "$dir"
 }
@@ -252,10 +286,10 @@ get_tun2socks() {
 connect() {
   local addr net port=11080 bridge_pid root_pid log i
   addr="$(sh_ ip -br -4 addr show "$(ap_if)" 2>/dev/null | tr -d '\r' | awk '{print $3}')"
-  [[ "$addr" == */24 ]] || die "точка выключена. Включить: phone-switch start"
+  [[ "$addr" == */24 ]] || die "hotspot is off. Start it first: phone-switch start"
   net="${addr%.*}.0/24"
-  ! ifconfig | grep -qF "inet ${addr%.*}." || die "этот компьютер уже в подсети $net"
-  ! netstat -rn -f inet | grep -qE "^${net%.0/24}(/24)? .*utun" || die "вторая сеть уже подключена"
+  ! ifconfig | grep -qF "inet ${addr%.*}." || die "this computer is already on subnet $net"
+  ! netstat -rn -f inet | grep -qE "^${net%.0/24}(/24)? .*utun" || die "second network is already connected"
   get_tun2socks
   log="$(mktemp)"
   "$ROOT/phone-switch" bridge "" "$port" >"$log" 2>&1 &
@@ -267,28 +301,28 @@ connect() {
     kill -0 "$bridge_pid" 2>/dev/null || die "$(tail -1 "$log")"
     sleep 0.3
   done
-  echo "Нужен пароль администратора этого Mac: без него нельзя добавить сетевой интерфейс."
+  echo "Administrator password is required to create the utun interface and add the subnet route."
   set -- "$ROOT/net-up.sh" "$ROOT/build/tun2socks" "$T2S_BIN_SUM" "$net" "$port" "$bridge_pid"
-  if [ -t 0 ]; then sudo -v || die "без пароля вторую сеть не добавить"; sudo -n /bin/bash "$@" &
+  if [ -t 0 ]; then sudo -v || die "administrator privileges are required for connect"; sudo -n /bin/bash "$@" &
   else osascript - "$@" >/dev/null <<'OSA' &
 on run argv
   set c to "/bin/bash"
   repeat with a in argv
     set c to c & " " & quoted form of a
   end repeat
-  do shell script c with prompt "phone-switch добавит вторую сеть к хостам точки." with administrator privileges
+  do shell script c with prompt "phone-switch needs administrator privileges to add a second network route to hotspot hosts." with administrator privileges
 end run
 OSA
   fi
   root_pid=$!
   for i in $(seq 1 240); do
     ! netstat -rn -f inet | grep -qE "^${net%.0/24}(/24)? .*utun" || break
-    kill -0 "$root_pid" 2>/dev/null || die "вторая сеть не включилась"
+    kill -0 "$root_pid" 2>/dev/null || die "failed to bring up the second network"
     sleep 0.5
   done
-  echo "Вторая сеть $net подключена, интернет идёт как раньше. Отключить: Ctrl+C"
+  echo "Second network $net is up; default internet route is unchanged. Press Ctrl+C to disconnect."
   wait "$bridge_pid" || true
-  echo "Вторая сеть отключена: связь с телефоном прервана."
+  echo "Second network disconnected: lost connection to phone."
 }
 
 saved_id() {
@@ -302,18 +336,18 @@ uplink_ssid() { sh_ cmd wifi status | tr -d '\r' | sed -nE 's/^Wifi is connected
 wait_uplink() { # $1: the requested network; the phone may auto-join another saved one
   local i code
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    [ "$(uplink_ssid)" != "$1" ] || { echo "Телефон подключён к источнику интернета."; return 0; }
+    [ "$(uplink_ssid)" != "$1" ] || { echo "Phone connected to uplink Wi-Fi."; return 0; }
     # Status 17: the access point has no free client slots, so waiting longer does not help.
     code="$(sh_ "logcat -d -T '$SINCE' -s wpa_supplicant" | sed -nE 's/.*ASSOC-REJECT.*status_code=([0-9]+).*/\1/p' | tail -1)"
-    [ "$code" != 17 ] || die "сеть отказала телефону: в ней нет места для нового устройства (код 17). Отключите от неё лишнее устройство или увеличьте лимит."
+    [ "$code" != 17 ] || die "uplink AP rejected the phone (status 17: AP client limit reached). Disconnect another device from it and retry."
     sleep 2
   done
-  code="${code:+ (код отказа $code)}"; i="$(uplink_ssid)"
-  die "телефон не подключился к «$1» за 20 секунд${code}${i:+. Сейчас он в другой сети: «${i}»}"
+  code="${code:+ (reject code $code)}"; i="$(uplink_ssid)"
+  die "phone did not join \"$1\" within 20 seconds${code}${i:+. Currently connected to \"${i}\"}"
 }
 
 uplink() {
-  [ $# -ge 1 ] || die "укажите имя сети: phone-switch uplink <сеть>"
+  [ $# -ge 1 ] || die "usage: phone-switch uplink <SSID>"
   local pass id
   SINCE="$(sh_ "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
   id="$(saved_id "$1")"
@@ -323,12 +357,12 @@ uplink() {
     sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
     echo "$id" | agent connect
     (wait_uplink "$1") && return
-    echo "Повторяю подключение…"
+    echo "Retrying connection…"
     sh_ 'cmd wifi start-scan >/dev/null; sleep 3'
     echo "$id" | agent connect
     wait_uplink "$1"; return
   fi
-  read -rsp "Пароль сети «$1» (Enter, если сеть открытая): " pass; echo
+  read -rsp "Password for \"$1\" (press Enter for an open network): " pass; echo
   sh_ cmd wifi set-wifi-enabled enabled
   if [ -n "$pass" ]; then sh_ "cmd wifi connect-network $(quote "$1") wpa2 $(quote "$pass")"
   else sh_ "cmd wifi connect-network $(quote "$1") open"; fi
@@ -338,29 +372,83 @@ uplink() {
 subnet() {
   local ip="${1:-}" re='^(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}$' o
   if [ "$ip" != auto ]; then
-    [[ "$ip" =~ $re ]] || die "укажите auto или частный адрес роутера: phone-switch subnet 192.168.50.1"
-    for o in ${ip//./ }; do [ "$o" -le 255 ] || die "неверный адрес: $ip"; done
-    case "${ip##*.}" in 0|2|255) die "адрес роутера не может кончаться на .0, .2 или .255";; esac
+    [[ "$ip" =~ $re ]] || die "use auto or a private router IP, e.g.: phone-switch subnet 192.168.50.1"
+    for o in ${ip//./ }; do [ "$o" -le 255 ] || die "invalid IP address: $ip"; done
+    case "${ip##*.}" in 0|2|255) die "router IP cannot end in .0, .2, or .255";; esac
   fi
   put router "$ip"
-  echo "Сохранено. Применить: phone-switch restart"
-  [ "$ip" = auto ] || echo "DHCP выдаст только ${ip%.*}.2 одному устройству. Остальным: свободный адрес ${ip%.*}.x, маска 255.255.255.0, шлюз и DNS $ip"
+  echo "Saved. Apply with: phone-switch restart"
+  [ "$ip" = auto ] || echo "Note: Android DHCP will lease only ${ip%.*}.2 to one client. Configure other hosts statically: ${ip%.*}.x, mask 255.255.255.0, gateway & DNS $ip"
 }
 
 setup() {
   local ssid pass band
-  read -rp "Имя точки [$(key ssid)]: " ssid
-  read -rsp "Пароль, от 8 символов (Enter: оставить текущий): " pass; echo
-  read -rp "Диапазон auto/2/5 [$(key band)]: " band
+  read -rp "Hotspot SSID [$(key ssid)]: " ssid
+  read -rsp "Wi-Fi password, 8-63 ASCII chars (Enter to keep current): " pass; echo
+  read -rp "Band auto/2/5 [$(key band)]: " band
   ssid="${ssid:-$(key ssid)}"; pass="${pass:-$(key password)}"; band="${band:-$(key band)}"
-  [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "пароль должен быть от 8 до 63 символов"
-  case "$band" in auto|2|5) ;; *) die "диапазон: auto, 2 или 5";; esac
+  [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "password must be 8 to 63 characters"
+  case "$band" in auto|2|5) ;; *) die "band must be auto, 2, or 5";; esac
   put ssid "$ssid"; put password "$pass"; put band "$band"
-  echo "Сохранено. Применить: phone-switch restart. Остальные настройки есть в панели."
+  echo "Saved. Apply with: phone-switch restart. More options are available in the web panel."
+}
+
+# Passive, read-only compatibility report safe to paste into GitHub Issues (no SSIDs, MACs, IPs, or serials).
+doctor() {
+  local host_os adb_ver sdk_status jar_status dev_state mfg model rel api soc abi perms
+  local tether_perm net_perm test_perm sta_ap iface ap_mhz up_mhz panel_st
+  host_os="$(uname -sm)"
+  if [ -x "$ADB" ]; then adb_ver="$("$ADB" version 2>/dev/null | head -1 | awk '{print $NF}')"
+  else adb_ver="missing"; fi
+  if has_sdk; then sdk_status="ready"
+  else sdk_status="not found (prebuilt JAR works with adb only)"; fi
+  if [ -f "$JAR" ]; then jar_status="present ($(wc -c < "$JAR" | tr -d ' ') bytes)"
+  else jar_status="not built"; fi
+
+  echo "### phone-switch doctor (anonymized)"
+  echo ""
+  echo "| # | Check | Result |"
+  echo "|---|---|---|"
+  echo "| 1 | Host OS | ${host_os} |"
+  echo "| 2 | adb | ${adb_ver} |"
+  echo "| 3 | Android SDK + JDK | ${sdk_status} |"
+  echo "| 4 | phone-switch.jar | ${jar_status} |"
+
+  dev_state="$([ -x "$ADB" ] && "$ADB" -d get-state 2>/dev/null || echo none)"
+  if [ "$dev_state" != device ]; then
+    echo "| 5 | USB device | not connected (${dev_state}) |"
+    return 0
+  fi
+
+  mfg="$(sh_ getprop ro.product.manufacturer | tr -d '\r')"
+  model="$(sh_ getprop ro.product.model | tr -d '\r')"
+  rel="$(sh_ getprop ro.build.version.release | tr -d '\r')"
+  api="$(sh_ getprop ro.build.version.sdk | tr -d '\r')"
+  soc="$(sh_ getprop ro.soc.model | tr -d '\r')"
+  [ -n "$soc" ] || soc="$(sh_ getprop ro.hardware | tr -d '\r')"
+  abi="$(sh_ getprop ro.product.cpu.abi | tr -d '\r')"
+  perms="$(sh_ dumpsys package com.android.shell 2>/dev/null | grep -E 'android\.permission\.(TETHER_PRIVILEGED|NETWORK_SETTINGS|MANAGE_TEST_NETWORKS)' || true)"
+  tether_perm="$(echo "$perms" | grep -q 'TETHER_PRIVILEGED: granted=true' && echo PASS || echo MISSING)"
+  net_perm="$(echo "$perms" | grep -q 'NETWORK_SETTINGS: granted=true' && echo PASS || echo MISSING)"
+  test_perm="$(echo "$perms" | grep -q 'MANAGE_TEST_NETWORKS: granted=true' && echo PASS || echo MISSING)"
+  sta_ap="$(sh_ dumpsys wifi 2>/dev/null | grep -qiE 'Sta\+Ap|STA_AP|isStaApConcurrencySupported.*true|dual.*ap.*true' && echo YES || echo UNKNOWN)"
+  iface="$(ap_if)"; [ -n "$iface" ] || iface="off"
+  ap_mhz="$(ap_freq)"; [ -n "$ap_mhz" ] || ap_mhz="n/a"
+  up_mhz="$(upstream_freq)"; [ -n "$up_mhz" ] || up_mhz="n/a"
+  panel_st="$([ -n "$(panel_pid)" ] && echo running || echo stopped)"
+
+  echo "| 5 | Device | ${mfg} ${model} (${soc}, ${abi}) |"
+  echo "| 6 | Android / API | Android ${rel} (API ${api}) |"
+  echo "| 7 | shell TETHER_PRIVILEGED | ${tether_perm} |"
+  echo "| 8 | shell NETWORK_SETTINGS | ${net_perm} |"
+  echo "| 9 | shell MANAGE_TEST_NETWORKS | ${test_perm} |"
+  echo "| 10 | STA+AP concurrency hint | ${sta_ap} |"
+  echo "| 11 | Hotspot interface | ${iface} (ap=${ap_mhz} MHz, uplink=${up_mhz} MHz) |"
+  echo "| 12 | Web panel daemon | ${panel_st} |"
 }
 
 # For commands that also work without the phone.
-sync() { if [ "$("$ADB" -d get-state 2>/dev/null)" = device ]; then pull; else load; fi; }
+sync() { if [ -x "$ADB" ] && [ "$("$ADB" -d get-state 2>/dev/null)" = device ]; then pull; else load; fi; }
 
 # The whole file is read before anything runs, so editing it does not break a running bridge.
 main() {
@@ -370,16 +458,18 @@ main() {
     restart) prepare; pull; agent stop; sleep 3; start ;;
     status) prepare; agent status; echo "hotspot_mhz=$(ap_freq)"; echo "uplink_mhz=$(upstream_freq)" ;;
     uplink) shift; prepare; uplink "$@" ;;
+    dial) shift; prepare >&2; dial "$@" ;;
     bridge) shift; prepare; bridge "$@" ;;
     panel) shift; if [ "${1:-}" = password ]; then sync; else prepare; pull; fi; panel "$@" ;;
     app) prepare; pull; app ;;
     autostart) shift; prepare </dev/null; autostart "$@" ;; # adb would eat the typed code
     connect) prepare; connect ;;
+    doctor) doctor ;;
     setup) sync; setup ;;
     subnet) shift; sync; subnet "$@" ;;
     password) sync; key password ;;
-    build) build ;;
-    *) echo "phone-switch start | stop | restart | status | uplink <сеть> | connect | panel [off|password] | app | autostart [full] | bridge [<хост>:<порт> [порт]] | setup | subnet <адрес|auto> | password | build" ;;
+    build) if [ "${2:-}" = app ]; then build_app; else build; fi ;;
+    *) echo "phone-switch start | stop | restart | status | uplink <SSID> | dial <host> <port> | bridge [<host>:<port> [port]] | connect | panel [on|off|password] | app | autostart [full] | doctor | setup | subnet <ip|auto> | password | build [app]" ;;
   esac
 }
 

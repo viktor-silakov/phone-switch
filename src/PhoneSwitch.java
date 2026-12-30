@@ -5,6 +5,7 @@ import android.net.TetheringManager;
 import android.os.IBinder;
 import android.os.Looper;
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.lang.reflect.Proxy;
 import java.net.NetworkInterface;
@@ -29,10 +30,14 @@ public final class PhoneSwitch {
         int code;
         try {
             if (args.length > 1 && args[0].equals("bridge")) {
-                code = args.length > 3 ? Bridge.run(args[1], args[2], Integer.parseInt(args[3]))
-                        : Bridge.run(args[1], null, 0);
+                if (args.length >= 5) code = Bridge.run(args[1], args[3], Integer.parseInt(args[4]), new File(args[2]));
+                else if (args.length == 4) code = Bridge.run(args[1], args[2], Integer.parseInt(args[3]), null);
+                else if (args.length == 3) code = Bridge.run(args[1], null, 0, new File(args[2]));
+                else code = Bridge.run(args[1], null, 0, null);
+            } else if (args.length >= 3 && args[0].equals("dial")) {
+                code = Bridge.dial(args[1], Integer.parseInt(args[2]), args.length > 3 ? new File(args[3]) : null);
             } else if (args.length > 1 && args[0].equals("panel")) {
-                code = Panel.run(manager(TetheringManager.class, shellContext(), "tethering"), new java.io.File(args[1]));
+                code = Panel.run(manager(TetheringManager.class, shellContext(), "tethering"), new File(args[1]));
             } else {
                 code = run(args.length == 0 ? "status" : args[0]);
             }
@@ -72,14 +77,20 @@ public final class PhoneSwitch {
         }
     }
 
+    /** Creates a tethering event watcher for hostname resolution in bridge/dial processes. */
+    static Watch openWatch() throws Exception {
+        return new Watch(manager(TetheringManager.class, shellContext(), "tethering"));
+    }
+
     /**
      * Services check that the caller's package belongs to its uid (2000 = com.android.shell).
      * A context made from systemMain() reports "android", so managers are built on a wrapper.
      */
     private static Context shellContext() throws Exception {
-        Looper.prepareMainLooper();
+        if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         Class<?> at = Class.forName("android.app.ActivityThread");
-        Object thread = at.getMethod("systemMain").invoke(null);
+        Object thread = at.getMethod("currentActivityThread").invoke(null);
+        if (thread == null) thread = at.getMethod("systemMain").invoke(null);
         Context system = (Context) at.getMethod("getSystemContext").invoke(thread);
         return shell(system);
     }
